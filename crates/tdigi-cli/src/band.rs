@@ -416,13 +416,22 @@ receive_plan: {kind: explicit, slices: [{name: ft4, mode: FT4, decoder: jt9, off
         let settings = Settings::parse(&yaml).unwrap();
         let ten = preset("10").unwrap();
         assert!(select(settings.clone(), ten, &[]).is_err());
-        let plan = select(settings, ten, &[ModeArg::Ft4]).unwrap();
+        let plan = select(settings, ten, &[ModeArg::Ft4, ModeArg::Js8call]).unwrap();
         assert_eq!(plan.source.rate_and_center(), (240_000, 28_030_000));
         let dials = plan
             .slices
             .iter()
             .map(|slice| (slice.mode, slice.offset_hz))
             .collect::<Vec<_>>();
-        assert_eq!(dials, [(Mode::Ft8, 44_000), (Mode::Cw, 24_300)]);
+        assert_eq!(
+            dials,
+            [
+                (Mode::Ft8, 44_000),
+                (Mode::Cw, 24_300),
+                (Mode::Rtty, 55_000),
+                (Mode::Psk31, 90_000),
+                (Mode::Olivia, 92_000)
+            ]
+        );
     }
 }

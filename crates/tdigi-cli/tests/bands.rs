@@ -216,6 +216,10 @@ fn direct_tuning_needs_all_three_values_but_a_preset_supplies_them() {
             "ft8",
             "--disable-mode",
             "cw",
+            "--disable-mode=js8call",
+            "--disable-mode=rtty",
+            "--disable-mode=psk31",
+            "--disable-mode=olivia",
         ],
     ] {
         let output = receiver().args(flags).output().unwrap();
