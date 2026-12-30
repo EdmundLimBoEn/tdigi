@@ -276,7 +276,6 @@ impl<T: Transport> Bus<T> {
         self.session.invalidate();
     }
 
-    #[cfg(feature = "audio-input")]
     pub(super) fn is_ready(&self) -> bool {
         self.session.ensure_ready().is_ok()
     }

@@ -594,6 +594,8 @@ fn discover_jt9(
 
 #[derive(Default)]
 struct Inner {
+    cluster: crate::spots::Feed,
+    callsigns: tdigi_core::callsigns::Callsigns,
     state: Snapshot,
     catalog: Catalog,
     applied: Option<Applied>,
@@ -719,6 +721,13 @@ impl Inner {
             }
         }
         let station = &self.settings.station;
+        self.cluster
+            .configure(if !self.closing && self.settings.cluster.enabled {
+                self.settings.cluster.login(&station.call).ok()
+            } else {
+                None
+            });
+        self.callsigns.set_station(&station.call);
         let consent = &self.settings.reporting.psk_reporter;
         let enabled = !self.closing && consent.eligible(station);
         self.reporter
@@ -807,7 +816,11 @@ enum Input {
 }
 
 #[derive(Clone, Default)]
-pub struct Controller(Arc<Mutex<Inner>>, Arc<Condvar>);
+pub struct Controller(
+    Arc<Mutex<Inner>>,
+    Arc<Condvar>,
+    Arc<Mutex<Option<tdigi_core::recording::Recording>>>,
+);
 
 pub struct Updates {
     pub status: Status,
@@ -952,6 +965,12 @@ fn select_runtime(settings: &Settings, plan: Applied) -> Result<(Applied, Settin
         return Ok((plan.with_settings(&candidate)?, candidate));
     }
     let mut candidate = settings.clone();
+    if tdigi_core::radio::registry::usb_audio::native_model(&plan.config.source)
+        == Some(tdigi_core::radio::native::Model::XieguG90)
+    {
+        candidate.transmit.enabled = false;
+        candidate.transmit.ptt = None;
+    }
     candidate.imported_config = None;
     let dial = plan.requested().dial_hz;
     if plan.config.source.is_live()
@@ -1053,13 +1072,15 @@ impl Controller {
         let effective = state.effective.as_ref().ok_or_else(unavailable)?;
         let request = state.session_requested.as_ref().ok_or_else(unavailable)?;
         let dial = effective.dial_hz;
-        if matches!(effective.readback, "ic705" | "nativeCat")
-            && (effective.readback != "ic705"
-                || !matches!(
-                    inner.settings.transmit.ptt,
-                    Some(tdigi_core::settings::TransmitPtt::Ic705)
-                ))
-        {
+        use tdigi_core::settings::TransmitPtt;
+        let matched = match (effective.readback, &inner.settings.transmit.ptt) {
+            ("ic705", Some(TransmitPtt::Ic705))
+            | ("xiegu-g90", Some(TransmitPtt::XieguG90 { .. })) => true,
+            ("nativeCat" | "ic705" | "xiegu-g90", _)
+            | (_, Some(TransmitPtt::XieguG90 { .. } | TransmitPtt::Ic705)) => false,
+            _ => true,
+        };
+        if !matched {
             return Err(CommandError::new(
                 "Transmit",
                 tdigi_core::transmit::text::PTT_UNAVAILABLE,
@@ -1217,7 +1238,60 @@ impl Controller {
                 ..Inner::default()
             })),
             Arc::default(),
+            Arc::default(),
         )
+    }
+
+    pub fn recording(
+        &self,
+        enabled: Option<bool>,
+        raw: bool,
+    ) -> tdigi_core::Result<Option<(u64, u64)>> {
+        use tdigi_core::recording::{Recording, default_root};
+        let mut active = self.2.lock().unwrap();
+        if (enabled == Some(false) || active.as_ref().is_some_and(Recording::failed))
+            && let Some(mut session) = active.take()
+        {
+            session.stop()?;
+        }
+        if enabled == Some(true) && active.is_none() {
+            let (config, radio, grid) = {
+                let inner = self.0.lock().unwrap();
+                if inner.state.phase != Phase::Running {
+                    return Err("Start receive before recording".into());
+                }
+                let config = inner
+                    .applied
+                    .as_ref()
+                    .ok_or("No active receive plan")?
+                    .config
+                    .clone();
+                if raw && config.source.requires_zero_offset() {
+                    return Err("Raw IQ is unavailable for audio input".into());
+                }
+                let radio =
+                    inner
+                        .state
+                        .effective
+                        .as_ref()
+                        .map(|active| tdigi_core::recording::Radio {
+                            center_hz: active.center_hz,
+                            rate_hz: active.rate_hz,
+                            gain_db: active.gain_db,
+                        });
+                (config, radio, inner.settings.station.grid.clone())
+            };
+            *active = Some(Recording::start(
+                &default_root()?,
+                &config,
+                radio,
+                grid,
+                raw,
+            )?);
+        }
+        Ok(active
+            .as_ref()
+            .map(|r| (r.started.elapsed().as_secs(), r.dropped())))
     }
 
     pub fn with_replay_verification(self, enabled: bool) -> Self {
@@ -1249,6 +1323,15 @@ impl Controller {
     pub fn set_loopback_reporter(&self, endpoint: std::net::SocketAddr) -> tdigi_core::Result<()> {
         self.0.lock().unwrap().reporter = Reporter::loopback(endpoint)?;
         Ok(())
+    }
+
+    pub fn spots(&self) -> (Arc<Mutex<crate::spots::State>>, String, u64) {
+        let inner = self.0.lock().unwrap();
+        (
+            inner.cluster.state.clone(),
+            inner.settings.station.grid.clone(),
+            inner.state.config_revision,
+        )
     }
 
     pub fn settings_view(&self) -> SettingsView {
@@ -1325,6 +1408,10 @@ impl Controller {
         }
     }
 
+    pub fn callsigns(&self) -> tdigi_core::callsigns::Callsigns {
+        self.0.lock().unwrap().callsigns.clone()
+    }
+
     /// Announce a logged contact to WSJT-X UDP listeners (types 5 and 12).
     /// Blank My Call / My Grid are filled from Station Details.
     pub fn log_qso(
@@ -1341,6 +1428,8 @@ impl Controller {
         qso.dx_call = qso.dx_call.trim().to_ascii_uppercase();
         qso.validate()
             .map_err(|e| CommandError::new("Config", e, Some("qso")))?;
+        inner.callsigns.remember(&qso.dx_call);
+        inner.callsigns.remember(&qso.my_call);
         inner
             .wsjtx
             .log_qso(qso)
@@ -1887,6 +1976,7 @@ impl Controller {
 
     pub fn configure_startup(&self, settings_path: PathBuf) {
         let mut inner = self.0.lock().unwrap();
+        inner.callsigns = tdigi_core::callsigns::Callsigns::open();
         match SettingsFile::load_desktop(&settings_path, None) {
             Ok(file) => {
                 inner.settings = file.settings.clone();
@@ -2049,6 +2139,8 @@ impl Controller {
             let result = worker.join().unwrap_or_else(|_| {
                 Err(CommandError::new("Worker", "Receive worker panicked", None))
             });
+            let mut active = controller.2.lock().unwrap();
+            let recording_error = active.take().and_then(|mut session| session.stop().err());
             let mut inner = controller.0.lock().unwrap();
             if inner.state.session_id != generation {
                 return;
@@ -2083,6 +2175,9 @@ impl Controller {
                     }
                     state.last_error = Some(error);
                 }
+            }
+            if let Some(error) = recording_error {
+                inner.state.last_error = Some(CommandError::new("Recording", error, None));
             }
             for status in inner.state.kiwi_slices.values_mut() {
                 status.phase = ConnectionPhase::Stopped;
@@ -2183,6 +2278,9 @@ impl Controller {
             },
             readback: match requested.source {
                 _ if native_model == Some(tdigi_core::radio::native::Model::Ic705) => "ic705",
+                _ if native_model == Some(tdigi_core::radio::native::Model::XieguG90) => {
+                    "xiegu-g90"
+                }
                 _ if native_model.is_some() => "nativeCat",
                 _ if tci.is_some() => "tci",
                 _ if source.tracks_dial() => {
@@ -2224,7 +2322,8 @@ impl Controller {
             plan.config.depth,
             cancel,
         )
-        .map_err(|e| CommandError::new("Decoder", e, None))?;
+        .map_err(|e| CommandError::new("Decoder", e, None))?
+        .with_callsigns(self.callsigns());
         {
             let mut inner = self.0.lock().unwrap();
             let state = &mut inner.state;
@@ -2306,6 +2405,7 @@ impl Controller {
                 state.spectrum_history.push_back(frame);
             }
         };
+        let mut listen_losses = warnings::ListenLosses::default();
         session
             .run_monitored(
                 cancel,
@@ -2333,7 +2433,7 @@ impl Controller {
                         if inner.state.effective.as_ref().is_some_and(|e| {
                             matches!(
                                 e.readback,
-                                "rigctld" | "flrig" | "tci" | "nativeCat" | "ic705"
+                                "rigctld" | "flrig" | "tci" | "nativeCat" | "ic705" | "xiegu-g90"
                             )
                         }) {
                             let state = &mut inner.state;
@@ -2458,6 +2558,7 @@ impl Controller {
                             {
                                 state.scope_view = Some(vfo.scope_view);
                             }
+                            listen_losses.observe(&vfo);
                             state.listen = Some(vfo);
                             state.sequence += 1;
                         }
@@ -2522,7 +2623,9 @@ impl Controller {
     ) -> Result<SessionStats, CommandError> {
         use tdigi_core::source::multi_kiwi::{MultiKiwiEvent, MultiKiwiSource};
         plan.config.source = plan.connection_source();
-        let source = MultiKiwiSource::from_runtime(&plan.config).map_err(settings_error)?;
+        let source = MultiKiwiSource::from_runtime(&plan.config)
+            .map_err(settings_error)?
+            .with_callsigns(self.callsigns());
         let slices: Vec<_> = source
             .plans()
             .iter()
@@ -2747,6 +2850,7 @@ impl Controller {
     pub fn close(&self) {
         let mut inner = self.0.lock().unwrap();
         inner.closing = true;
+        inner.cluster.configure(None);
         let _ = inner.reporter.configure(None);
         inner.wsjtx.configure(None);
         if let Some(cancel) = &inner.probe {
@@ -3334,6 +3438,7 @@ mod tests {
                     dial_hz: 14_074_000,
                     decoder: "jt9".into(),
                     decoder_available: true,
+                    inactive_reason: None,
                     profile: None,
                 }],
                 planned_slices: Vec::new(),

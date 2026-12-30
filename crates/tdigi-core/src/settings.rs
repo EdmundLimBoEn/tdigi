@@ -1,7 +1,7 @@
 //! Versioned receiver settings and the single runtime-plan resolver.
 use crate::{
     Cancel, Result, bands,
-    config::{self, Config, Slice, Source, Station},
+    config::{self, Config, InactiveReason, Slice, Source, Station},
     decoder::{Depth, Mode},
 };
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,8 @@ pub struct Settings {
     pub swl: bool,
     #[serde(default)]
     pub station: StationSettings,
+    #[serde(default)]
+    pub cluster: crate::cluster::ClusterSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -53,6 +55,7 @@ impl Default for Settings {
             version: VERSION,
             swl: true,
             station: StationSettings::default(),
+            cluster: Default::default(),
             source: None,
             imported_config: None,
             receive_plan: None,
@@ -114,6 +117,11 @@ pub enum TransmitPtt {
     Ic7760,
     #[serde(deserialize_with = "deserialize_empty_variant")]
     Ic705,
+    #[serde(rename = "xiegu-g90")]
+    XieguG90 {
+        #[serde(default, deserialize_with = "strict_bool")]
+        rts: bool,
+    },
     #[serde(deserialize_with = "deserialize_empty_variant")]
     Openhpsdr,
     #[serde(deserialize_with = "deserialize_empty_variant")]
@@ -457,7 +465,7 @@ impl HighlightRule {
     }
 }
 
-// V1 table: do not change the seeded rows without a document migration.
+// V1 stores sparse overrides. Add new defaults by mode without rewriting saved rows.
 // R3 inherited from bands.rs; R1/R2 FT8/FT4 dials from WS 3.2.0
 // models/FrequencyList.cpp:73,106,109,154,157,189,194,236,240,272,275,280,286,290,293,298,304.
 // Leave 60m unseeded outside R3: its country-specific allocations are not universal.
@@ -473,6 +481,7 @@ fn seeded_rows(region: u8, meters: u16) -> Vec<WorkingFrequency> {
     } else {
         band.ft4_hz
     };
+    let (rtty, olivia, psk31) = band.text_dials();
     [
         (Mode::Ft8, Some(band.ft8_hz)),
         (Mode::Ft4, ft4),
@@ -480,6 +489,10 @@ fn seeded_rows(region: u8, meters: u16) -> Vec<WorkingFrequency> {
             Mode::Cw,
             (region == 3).then_some(band.cw_hz - bands::CW_AUDIO_HZ),
         ),
+        (Mode::Js8, band.js8_hz),
+        (Mode::Rtty, Some(rtty)),
+        (Mode::Psk31, Some(psk31)),
+        (Mode::Olivia, Some(olivia)),
     ]
     .into_iter()
     .filter_map(|(mode, dial)| {
@@ -858,6 +871,7 @@ impl Settings {
         let mut settings = Self::parse_cancellable(&config::read_file(path)?, cancel)?;
         settings.rebase_path(path)?;
         if !owned {
+            settings.cluster = Default::default();
             settings.reporting.psk_reporter.revoke();
             settings.reporting.wsjtx_udp.enabled = false;
             settings.transmit = TransmitSettings::default();
@@ -1262,7 +1276,8 @@ impl Settings {
             .as_ref()
             .or(self.receive_plan.as_ref())
             .ok_or("expected a receive plan")?;
-        let (_, center) = source.rate_and_center();
+        let (rate, center) = source.rate_and_center();
+        let mut inactive = Vec::new();
         self.validate_rows()?;
         let mut kiwi_preset = None;
         let slices = match plan {
@@ -1336,8 +1351,7 @@ impl Settings {
                     return Err("Band presets require a live source".into());
                 }
                 let mut rows = self.effective_rows(self.station.iaru_region, *meters);
-                if matches!(source, Source::Ic7760 { .. }) {
-                    // The radio supplies demodulated audio only at its current dial.
+                if source.requires_zero_offset() {
                     rows.retain(|row| row.dial_hz == center);
                     if rows.is_empty() {
                         return Err(
@@ -1345,34 +1359,61 @@ impl Settings {
                         );
                     }
                 }
-                rows.into_iter()
-                    .filter(|row| row.enabled)
-                    .map(|row| {
-                        // Profiles that share a display name or dial still need separate state.
-                        let (name, decoder) = match row.mode {
-                            Mode::Ft8 => ("ft8", "jt9"),
-                            Mode::Ft4 => ("ft4", "jt9"),
-                            Mode::Cw => ("cw", "cw"),
-                            Mode::Rtty => ("rtty", "rtty"),
-                            Mode::Psk31 => ("psk31", "psk31"),
-                            Mode::Olivia => ("olivia", "olivia"),
-                            Mode::Olivia16 => ("olivia16", "olivia"),
-                            Mode::Js8 => ("js8", "js8call"),
-                            Mode::Js8Fast => ("js8-fast", "js8call"),
-                            Mode::Js8Turbo => ("js8-turbo", "js8call"),
-                            Mode::Js8Slow => ("js8-slow", "js8call"),
-                        };
-                        Ok(Slice {
-                            name: name.into(),
-                            mode: row.mode,
-                            offset_hz: row
-                                .dial_hz
-                                .checked_sub(center)
-                                .ok_or("dial frequency overflow")?,
-                            decoder: decoder.into(),
-                        })
-                    })
-                    .collect::<Result<Vec<_>>>()?
+                let mut slices = Vec::new();
+                for row in rows.into_iter().filter(|row| visible(row.mode)) {
+                    // Profiles that share a display name or dial still need separate state.
+                    let (name, decoder) = match row.mode {
+                        Mode::Ft8 => ("ft8", "jt9"),
+                        Mode::Ft4 => ("ft4", "jt9"),
+                        Mode::Cw => ("cw", "cw"),
+                        Mode::Rtty => ("rtty", "rtty"),
+                        Mode::Psk31 => ("psk31", "psk31"),
+                        Mode::Olivia => ("olivia", "olivia"),
+                        Mode::Olivia16 => ("olivia16", "olivia"),
+                        Mode::Js8 => ("js8", "js8call"),
+                        Mode::Js8Fast => ("js8-fast", "js8call"),
+                        Mode::Js8Turbo => ("js8-turbo", "js8call"),
+                        Mode::Js8Slow => ("js8-slow", "js8call"),
+                    };
+                    let slice = Slice {
+                        name: name.into(),
+                        mode: row.mode,
+                        offset_hz: row
+                            .dial_hz
+                            .checked_sub(center)
+                            .ok_or("dial frequency overflow")?,
+                        decoder: decoder.into(),
+                    };
+                    let reason = if !row.enabled {
+                        Some(InactiveReason::Disabled)
+                    } else if !matches!(row.mode, Mode::Ft8 | Mode::Ft4 | Mode::Cw)
+                        && !crate::radio::slice_usable(
+                            center,
+                            crate::radio::usable_half_width(rate),
+                            crate::radio::RfFootprint {
+                                low_hz: row.dial_hz,
+                                high_hz: row.dial_hz + crate::slice::PASSBAND_HZ,
+                            },
+                        )
+                    {
+                        Some(InactiveReason::OutsideUsableSpan)
+                    } else if row.mode.js8_speed().is_some()
+                        && enabled(row.mode)
+                        // An explicit CLI restore must report missing helpers in session_runtime.
+                        && self.decode.visible(row.mode)
+                        && !crate::js8::available_cancellable(cancel)?
+                    {
+                        Some(InactiveReason::MissingJs8Helpers)
+                    } else {
+                        None
+                    };
+                    if let Some(reason) = reason {
+                        inactive.push((slice, reason));
+                    } else {
+                        slices.push(slice);
+                    }
+                }
+                slices
             }
         };
         let slices: Vec<Slice> = slices
@@ -1380,10 +1421,17 @@ impl Settings {
             .filter(|slice| visible(slice.mode))
             .collect();
         if slices.is_empty() {
+            if inactive
+                .iter()
+                .any(|(_, reason)| matches!(reason, InactiveReason::MissingJs8Helpers))
+            {
+                return Err("JS8Call needs the js8 and tdigi-js8-text helpers. Install both and restart TDIGI.".into());
+            }
             return Err("Enable at least one decoder mode used by this receive plan".into());
         }
         let mut config = Config::new(source, slices);
         config.kiwi_preset = kiwi_preset;
+        config.inactive_slices = inactive;
         config.depth = self.decode.depth;
         config._station = Some(Station {
             _call: self.station.call.clone(),
@@ -1442,6 +1490,9 @@ impl Settings {
             return Err("My Call: invalid station text".into());
         }
         self.station.call = self.station.call.trim().to_ascii_uppercase();
+        if self.cluster.enabled {
+            self.cluster.login(&self.station.call)?;
+        }
         self.station.grid = canonical_grid(&self.station.grid)?;
         if !text_field(&self.station.antenna, 128) || !text_field(&self.station.tz, 128) {
             return Err("Station Details: invalid antenna or time zone text".into());
@@ -1545,7 +1596,9 @@ impl Settings {
 
 // strict_booleans restricts spelling, but a typed bool still coerces quoted
 // text. Request the actual scalar type so that a string cannot grant consent.
-fn strict_bool<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
+pub(crate) fn strict_bool<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<bool, D::Error> {
     struct Visitor;
     impl serde::de::Visitor<'_> for Visitor {
         type Value = bool;
@@ -1997,6 +2050,22 @@ mod tests {
             line: SerialPttLine::Rts,
         });
         assert!(settings.normalize_validate().is_err());
+    }
+
+    #[test]
+    fn g90_ptt_defaults_to_cat_and_round_trips_rts_without_enabling_tx() {
+        let yaml = "version: 1\nswl: true\ntransmit:\n  ptt:\n    kind: xiegu-g90\n";
+        for (suffix, rts) in [("", false), ("    rts: true\n", true)] {
+            let settings = Settings::parse(&format!("{yaml}{suffix}")).unwrap();
+            assert_eq!(settings.transmit.ptt, Some(TransmitPtt::XieguG90 { rts }));
+            assert!(!settings.transmit.enabled);
+            assert_eq!(
+                Settings::parse(&encoded(&settings)).unwrap().transmit,
+                settings.transmit
+            );
+        }
+        assert!(Settings::parse(&format!("{yaml}    port: COM1\n")).is_err());
+        assert!(Settings::parse(&format!("{yaml}    rts: 1\n")).is_err());
     }
 
     fn unit_ptt_kinds() -> [(&'static str, TransmitPtt); 6] {
@@ -3316,6 +3385,29 @@ decode: {hidden_modes: [JS8Call]}
     }
 
     #[test]
+    fn band_uses_the_full_usb_passband_at_the_receiver_edge() {
+        let settings = Settings::parse(r#"version: 1
+swl: true
+source: {type: rtl_tcp, endpoint: "127.0.0.1:1", receiver_profile: tuner, rate: 240000, freq_hz: 13997000}
+receive_plan: {kind: band, meters: 20}
+decode: {hidden_modes: [JS8Call]}
+working_frequencies:
+  - {region: 3, meters: 20, mode: RTTY, dial_hz: 14101500, enabled: true}
+  - {region: 3, meters: 20, mode: OLIVIA, dial_hz: 14101501, enabled: true}
+"#).unwrap();
+        let plan = settings.runtime().unwrap();
+        assert!(
+            plan.slices
+                .iter()
+                .any(|s| s.mode == Mode::Rtty && s.offset_hz == 104_500)
+        );
+        assert!(!plan.slices.iter().any(|s| s.mode == Mode::Olivia));
+        assert!(
+            matches!(plan.inactive_slices.as_slice(), [(slice, InactiveReason::OutsideUsableSpan)] if slice.mode == Mode::Olivia && slice.offset_hz == 104_501)
+        );
+    }
+
+    #[test]
     fn band_plan_keeps_js8_profiles_distinct_at_the_same_dial() {
         let document = r#"
 version: 1
@@ -3336,14 +3428,29 @@ working_frequencies:
             (Mode::Js8Turbo, 28_000),
             (Mode::Js8Slow, 29_000),
         ] {
-            let slice = runtime.slices.iter().find(|s| s.mode == mode).unwrap();
+            let slice = runtime
+                .slices
+                .iter()
+                .chain(runtime.inactive_slices.iter().map(|(slice, _)| slice))
+                .find(|s| s.mode == mode)
+                .unwrap();
             assert_eq!(slice.offset_hz, offset);
             assert_eq!(slice.decoder, "js8call");
         }
         settings.decode.hidden_modes.push(Mode::Js8);
         let visible = settings.runtime().unwrap();
         let modes: Vec<_> = visible.slices.iter().map(|s| s.mode).collect();
-        assert_eq!(modes, [Mode::Ft8, Mode::Ft4, Mode::Cw]);
+        assert_eq!(
+            modes,
+            [
+                Mode::Ft8,
+                Mode::Ft4,
+                Mode::Cw,
+                Mode::Rtty,
+                Mode::Psk31,
+                Mode::Olivia
+            ]
+        );
         assert!(Settings::parse(&document.replace("JS8Fast", "JS8Call")).is_err());
     }
 
@@ -3355,7 +3462,7 @@ version: 1
 swl: true
 source: {type: rtl_tcp, endpoint: "127.0.0.1:1", receiver_profile: tuner, rate: 240000, freq_hz: 14050000}
 receive_plan: {kind: band, meters: 20}
-decode: {hidden_modes: [FT8, FT4, CW]}
+decode: {hidden_modes: [FT8, FT4, CW, JS8Call]}
 working_frequencies:
   - {region: 3, meters: 20, mode: RTTY,     dial_hz: 14083000, enabled: true}
   - {region: 3, meters: 20, mode: PSK31,    dial_hz: 14070000, enabled: true}
@@ -3420,6 +3527,7 @@ working_frequencies:
             ],
             ..Settings::default()
         };
+        settings.decode.hidden_modes = vec![Mode::Js8, Mode::Rtty, Mode::Psk31, Mode::Olivia];
         settings.set_band(source.clone(), 20).unwrap();
         let runtime = settings.runtime().unwrap();
         assert_eq!(runtime.slices.len(), 1);

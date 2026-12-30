@@ -8,6 +8,7 @@ use crate::{
     decoder::{Mode, Provenance},
     session::{ReceiveRecord, SessionEvent, SlicePhase, SliceState},
 };
+pub(crate) use message::ft_call;
 pub use message::{ParsedMessage, normalize_grid, parse_message, valid_call};
 use serde::Serialize;
 use std::{
@@ -82,6 +83,7 @@ struct Spot {
 impl Spot {
     fn from_decode(decode: &Decode, receiver: &Receiver, parsed: &ParsedMessage) -> Option<Self> {
         if decode.provenance != Provenance::Live
+            || decode.message.contains("<...>")
             || decode.low_confidence
             || decode.off_air == Some(true)
             || !matches!(decode.mode, Mode::Ft8 | Mode::Ft4)

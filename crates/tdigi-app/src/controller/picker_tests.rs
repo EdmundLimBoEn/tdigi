@@ -199,17 +199,29 @@ fn dual_watch_reload_preserves_the_external_file_and_active_plan() {
 }
 
 #[test]
-fn band_presets_decode_three_modes_on_the_same_receiver() {
+fn band_presets_decode_multiple_modes_on_the_same_receiver() {
     let controller = Controller::default();
     let selected = controller
         .select_source(0, rtl("127.0.0.1:1234".into()))
         .unwrap();
     let requested = selected.requested.as_ref().unwrap();
-    assert_eq!(requested.planned_slices.len(), 1);
-    assert_eq!(requested.planned_slices[0].mode, "JS8Call");
-    assert_eq!(requested.planned_slices[0].dial_hz, 14_078_000);
-    assert!(!requested.planned_slices[0].decoder_available);
-    assert!(!requested.slices.iter().any(|slice| slice.mode == "JS8Call"));
+    if tdigi_core::js8::available() {
+        assert!(
+            requested
+                .slices
+                .iter()
+                .any(|slice| slice.mode == "JS8Call" && slice.dial_hz == 14_078_000)
+        );
+    } else {
+        assert_eq!(requested.planned_slices.len(), 1);
+        let js8 = &requested.planned_slices[0];
+        assert_eq!(js8.mode, "JS8Call");
+        assert_eq!(js8.dial_hz, 14_078_000);
+        assert!(matches!(
+            js8.inactive_reason,
+            Some(tdigi_core::config::InactiveReason::MissingJs8Helpers)
+        ));
+    }
     let dials = || {
         let inner = controller.0.lock().unwrap();
         let config = &inner.applied.as_ref().unwrap().config;
@@ -232,7 +244,10 @@ fn band_presets_decode_three_modes_on_the_same_receiver() {
         vec![
             (Mode::Ft8, 24_000, 14_074_000),
             (Mode::Ft4, 30_000, 14_080_000),
-            (Mode::Cw, 9_300, 14_059_300)
+            (Mode::Cw, 9_300, 14_059_300),
+            (Mode::Rtty, 33_000, 14_083_000),
+            (Mode::Psk31, 20_000, 14_070_000),
+            (Mode::Olivia, 57_000, 14_107_000),
         ]
     );
     let selected = controller
@@ -243,7 +258,10 @@ fn band_presets_decode_three_modes_on_the_same_receiver() {
         vec![
             (Mode::Ft8, 24_000, 7_074_000),
             (Mode::Ft4, -2_500, 7_047_500),
-            (Mode::Cw, -20_700, 7_029_300)
+            (Mode::Cw, -20_700, 7_029_300),
+            (Mode::Rtty, -5_000, 7_045_000),
+            (Mode::Psk31, 20_000, 7_070_000),
+            (Mode::Olivia, 22_000, 7_072_000),
         ]
     );
     controller
@@ -254,7 +272,10 @@ fn band_presets_decode_three_modes_on_the_same_receiver() {
         vec![
             (Mode::Ft8, 24_000, 14_074_000),
             (Mode::Ft4, 30_000, 14_080_000),
-            (Mode::Cw, 9_300, 14_059_300)
+            (Mode::Cw, 9_300, 14_059_300),
+            (Mode::Rtty, 33_000, 14_083_000),
+            (Mode::Psk31, 20_000, 14_070_000),
+            (Mode::Olivia, 57_000, 14_107_000),
         ]
     );
 }
@@ -1144,7 +1165,7 @@ fn band_presets_apply_supported_slices_and_preserve_swl() {
         assert_eq!(ft4, band.ft4_hz);
         assert_eq!(
             plan.slices.len(),
-            2 + usize::from(band.ft4_hz.is_some())
+            5 + usize::from(band.ft4_hz.is_some())
                 + usize::from(band.js8_hz.is_some() && tdigi_core::js8::available())
         );
         assert!(plan.slices.iter().all(|slice| !slice.decoder_available));
@@ -1173,6 +1194,7 @@ fn settings_apply_resolves_ft4_only_and_rejects_empty_or_invalid_plan() {
         .select_source(0, rtl("127.0.0.1:1234".into()))
         .unwrap();
     let mut candidate = controller.0.lock().unwrap().settings.clone();
+    candidate.decode.hidden_modes = vec![Mode::Js8, Mode::Rtty, Mode::Psk31, Mode::Olivia];
     for (mode, dial_hz, enabled) in [
         (Mode::Ft8, 14_074_000, false),
         (Mode::Ft4, 14_080_500, true),
@@ -2789,9 +2811,33 @@ fn usb_audio_picker_preserves_dial_mapping_and_independent_tx_output() {
 
 #[cfg(feature = "audio-output")]
 #[test]
+fn picking_g90_does_not_inherit_an_enabled_ptt_route() {
+    use tdigi_core::settings::TransmitPtt;
+    let controller = Controller::default();
+    let dir = tempfile::tempdir().unwrap();
+    controller.configure_startup(dir.path().join("settings.yaml"));
+    {
+        let mut inner = controller.0.lock().unwrap();
+        inner.settings.transmit.enabled = true;
+        inner.settings.transmit.ptt = Some(TransmitPtt::Ic705);
+    }
+    let selection = serde_json::from_value(serde_json::json!({
+        "type":"usbAudio","centerHz":14074000,"rateHz":48000,
+        "settings":{"device":"codec","channel":"mono","native":{"port":"COM7","model":"xiegu-g90"}}
+    }))
+    .unwrap();
+    controller.select_source(0, selection).unwrap();
+    let inner = controller.0.lock().unwrap();
+    assert!(!inner.settings.transmit.enabled);
+    assert!(inner.settings.transmit.ptt.is_none());
+}
+
+#[cfg(feature = "audio-output")]
+#[test]
 fn native_cat_picker_roundtrips_model_and_config_without_opening_a_port() {
     for (model, label, channel, kind) in [
         ("ic705", "IC-705", "mono", "usbAudio"),
+        ("xiegu-g90", "Xiegu G90", "mono", "usbAudio"),
         ("kx3", "KX3", "iq", "usbIq"),
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -2918,7 +2964,7 @@ fn tci_audio_picker_keeps_a_single_zero_offset_slice() {
 }
 
 #[test]
-fn network_iq_streams_keep_the_offset_control_and_planned_slice() {
+fn explicit_network_iq_streams_keep_the_offset_control_without_inventing_dials() {
     for (driver, settings) in [
         (
             "tci",
@@ -2940,8 +2986,7 @@ fn network_iq_streams_keep_the_offset_control_and_planned_slice() {
             .unwrap()
             .requested
             .unwrap();
-        assert_eq!(plan.planned_slices.len(), 1);
-        assert_eq!(plan.planned_slices[0].offset_hz, 4_000);
+        assert!(plan.planned_slices.is_empty());
         assert!(!plan.zero_offset_only);
     }
 }
@@ -3008,4 +3053,86 @@ receive_plan: {kind: explicit, slices: [{name: cw, mode: CW, decoder: cw, offset
         .unwrap();
     let ft8 = selected.requested.unwrap();
     assert_eq!((ft8.center_hz, ft8.dial_hz), (14_078_500, 14_074_000));
+}
+
+#[test]
+fn band_rtty_captures_baudot_at_the_15m_dial() {
+    use std::{f64::consts::TAU, io::Write, net::TcpListener};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    fs::write(
+        &path,
+        format!(
+            r#"version: 1
+swl: true
+source: {{type: rtl_tcp, endpoint: "{}", receiver_profile: tuner, rate: 240000, freq_hz: 21030000}}
+receive_plan: {{kind: band, meters: 15}}
+decode: {{hidden_modes: [FT8, FT4, CW, JS8Call, OLIVIA, PSK31]}}
+"#,
+            listener.local_addr().unwrap()
+        ),
+    )
+    .unwrap();
+    let controller = Controller::default();
+    controller.configure_startup(path);
+    let start = controller.auto_start(dir.path().into()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut stream = loop {
+        if let Ok((peer, _)) = listener.accept() {
+            break peer;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{:?}",
+            controller.snapshot().last_error
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+    stream.write_all(b"RTL0\0\0\0\0\0\0\0\0").unwrap();
+    // rtl_tcp discards one second at startup. Send USB Baudot CQ at 21.085 MHz.
+    let mut iq = vec![128; 2 * 240_000];
+    let mut phase = 0.0_f64;
+    let mut tone = |mark, half_bits| {
+        let hz = 55_000.0 + if mark { 1585.0 } else { 1415.0 };
+        for _ in 0..half_bits * 2640 {
+            phase += TAU * hz / 240_000.0;
+            iq.extend([phase.cos(), phase.sin()].map(|x| (128.0 + 90.0 * x) as u8));
+        }
+    };
+    tone(true, 28);
+    for letter in [14, 23] {
+        tone(false, 2);
+        for bit in 0..5 {
+            tone(letter & (1 << bit) != 0, 2);
+        }
+        tone(true, 3);
+    }
+    tone(true, 28);
+    for chunk in iq.chunks(32_768) {
+        stream.write_all(chunk).unwrap();
+        thread::sleep(Duration::from_millis(15));
+    }
+    loop {
+        let state = controller.snapshot();
+        let text: String = state
+            .records
+            .iter()
+            .filter(|r| r.mode == "RTTY" && r.dial_hz == 21_085_000)
+            .map(|r| r.message.as_str())
+            .collect();
+        if text == "CQ" {
+            assert_eq!(state.phase, Phase::Running);
+            assert!(state.session_requested.as_ref().unwrap().slices[0].decoder_available);
+            assert_eq!(
+                state.slice_states["rtty"].phase,
+                tdigi_core::session::SlicePhase::Capturing
+            );
+            break;
+        }
+        assert!(Instant::now() < deadline, "{text:?} {:?}", state.last_error);
+        thread::sleep(Duration::from_millis(10));
+    }
+    controller.stop(start.session_id);
 }

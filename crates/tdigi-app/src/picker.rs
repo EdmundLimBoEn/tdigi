@@ -159,6 +159,7 @@ impl RequestedSlice {
             dial_hz: center_hz + slice.offset_hz,
             decoder: slice.decoder.clone(),
             decoder_available: false,
+            inactive_reason: None,
             profile: slice.mode.profile(),
         }
     }
@@ -198,6 +199,8 @@ pub struct RequestedSlice {
     pub dial_hz: i64,
     pub decoder: String,
     pub decoder_available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inactive_reason: Option<tdigi_core::config::InactiveReason>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<&'static str>,
 }
@@ -927,29 +930,16 @@ impl Applied {
             }
         }
         let zero_offset_only = self.config.source.requires_zero_offset();
-        let planned_slices = if !zero_offset_only
-            && self.config.source.is_live()
-            && !matches!(self.config.source, Source::WebSdr { .. })
-            && !slices.iter().any(|slice| slice.mode == "JS8Call")
-        {
-            tdigi_core::bands::PRESETS
-                .iter()
-                .find(|band| (band.low_hz..=band.high_hz).contains(&dial_hz))
-                .and_then(|band| band.js8_hz)
-                .map(|dial_hz| RequestedSlice {
-                    name: "js8".into(),
-                    mode: "JS8Call".into(),
-                    offset_hz: dial_hz - center_hz,
-                    dial_hz,
-                    decoder: "js8call".into(),
-                    decoder_available: false,
-                    profile: None,
-                })
-                .into_iter()
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let planned_slices = self
+            .config
+            .inactive_slices
+            .iter()
+            .map(|(slice, reason)| {
+                let mut planned = RequestedSlice::new(slice, center_hz);
+                planned.inactive_reason = Some(*reason);
+                planned
+            })
+            .collect();
         Requested {
             zero_offset_only,
             live: self.config.source.is_live(),

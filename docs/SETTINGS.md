@@ -209,3 +209,42 @@ TDIGI prepares the waveform before starting audio or requesting PTT.
   not provide ADIF file export.
 
 Written by gpt-6.2-sol in Codex on behalf of Edmund.
+
+## Read-only DX cluster
+
+In General settings, enter My Call and turn on **Connect using My Call**.
+The default node is SARTS (Singapore) at `dxc.sarts.dcs1.biz:7300`.
+Choose Custom for another telnet host and port. Telnet sends the station
+call in clear text. The cluster is off by default and stays off when
+importing a receiver file. The optional history request sends `sh/dx 30`
+once after login. Keep-alive uses TCP probes.
+
+```yaml
+cluster:
+  enabled: false
+  custom: null
+  backfill: false
+```
+
+Spots retains the latest 300 reports in memory across reconnects.
+The band and mode filters also apply to waterfall markers. Multiple
+calls on one frequency share a marker. Click again to cycle through them.
+A click selects the call in the inspector and moves Listen within the
+running receiver's usable span, preserving its audio on/off state.
+Out-of-span spots can still be inspected. TDIGI leaves the RF center alone.
+
+The CLI command explicitly starts one read-only feed without changing the
+desktop setting. It uses the saved station, cluster, countries and award
+store. Override the station or endpoint for this run with `--call CALL` or
+`--cluster HOST:PORT`. Stop with Ctrl+C.
+
+```sh
+tdigi spots --band 20m --needed --json
+```
+
+JSON Lines includes frequency in Hz and kHz, UTC, the optional trailing
+locator, and DXCC award flags. Mode comes from the comment. Without an
+explicit mode, a spot never earns new-mode credit. Credit is checked in
+order of new entity (`needed`), `new_band`, `new_mode`, then `worked`.
+An empty log counts known entities as needed. Unresolved DXCC codes
+are `unknown`. Needed only includes the first three categories.

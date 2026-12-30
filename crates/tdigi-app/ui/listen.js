@@ -1,3 +1,4 @@
+import {groupedFreq} from "./modes.js";
 import {rfViewport} from "./spectrum.js";
 
 const el = id => document.getElementById(id);
@@ -19,11 +20,50 @@ export function parseMhz(value) {
   return Number.isSafeInteger(hz) && hz > 0 ? hz : null;
 }
 
-export function zoomViewport(view, source, fraction, deltaY, deltaMode) {
-  const detents = deltaY / (deltaMode === 1 ? 3 : deltaMode === 2 ? 1 : 100);
-  const spanHz = clamp(view.span * 2 ** clamp(detents, -3, 3), 1000, source.rateHz);
+/** Wheel deltas in CSS pixels, whatever unit the device reports. */
+export function wheelPixels(delta, deltaMode) {
+  if (!Number.isFinite(delta)) return 0;
+  // DOM_DELTA_LINE: 3 lines per mouse detent, matched to 100 px per detent.
+  // DOM_DELTA_PAGE: one page per detent.
+  return delta * (deltaMode === 1 ? 100 / 3 : deltaMode === 2 ? 100 : 1);
+}
+
+/** Largest zoom change one input event may apply (8x), so a fling cannot jump wildly. */
+export const MAX_ZOOM_PIXELS = 300;
+/** Trackpad pinch reports ctrl+wheel with small deltas; scale them up to feel direct. */
+export const PINCH_GAIN = 2.5;
+
+/**
+ * Decide what a wheel event over the waterfall means.
+ * - ctrl/meta + wheel is a trackpad pinch (or Ctrl+wheel): always zoom, with pinch gain.
+ * - Shift + wheel, or a mostly horizontal two-finger swipe: pan.
+ * - otherwise vertical scroll zooms.
+ */
+export function wheelIntent(event) {
+  const mode = event.deltaMode ?? 0;
+  const dx = wheelPixels(event.deltaX ?? 0, mode), dy = wheelPixels(event.deltaY ?? 0, mode);
+  if (event.ctrlKey || event.metaKey) return {kind: "zoom", pixels: clamp(dy * PINCH_GAIN, -MAX_ZOOM_PIXELS, MAX_ZOOM_PIXELS), pinch: true};
+  if (event.shiftKey) return {kind: "pan", pixels: dx !== 0 && dy === 0 ? dx : dy};
+  if (Math.abs(dx) > Math.abs(dy)) return {kind: "pan", pixels: dx};
+  return {kind: "zoom", pixels: clamp(dy, -MAX_ZOOM_PIXELS, MAX_ZOOM_PIXELS), pinch: false};
+}
+
+/** Continuous exponential zoom: 100 px (one detent) halves or doubles the span. */
+export function zoomByPixels(view, source, fraction, pixels) {
+  const spanHz = clamp(view.span * 2 ** (pixels / 100), Math.min(1000, source.rateHz), source.rateHz);
   const centerHz = view.low + fraction * view.span + (.5 - fraction) * spanHz;
   return clampView(centerHz, spanHz, source);
+}
+
+export function zoomViewport(view, source, fraction, deltaY, deltaMode) {
+  const pixels = clamp(wheelPixels(deltaY, deltaMode), -MAX_ZOOM_PIXELS, MAX_ZOOM_PIXELS);
+  return zoomByPixels(view, source, fraction, pixels);
+}
+
+/** Move the view by a horizontal pixel distance, keeping the span. */
+export function panByPixels(view, source, pixels, widthPx) {
+  const shift = pixels / Math.max(1, widthPx) * view.span;
+  return clampView(view.low + view.span / 2 + shift, view.span, source);
 }
 
 export function clampView(centerHz, spanHz, {centerHz: sourceCenter, rateHz}) {
@@ -134,20 +174,56 @@ export class ListenControls {
     this.getState = getState;
     this.render = render;
     this.plot = document.querySelector(".scope-plot");
-    this.viewCommands = new LatestCommand(change => this.sendView(change), () => { this.viewTarget = null; });
+    this.viewCommands = new LatestCommand(change => this.sendView(change), () => {
+      this.viewTarget = null;
+      this.settlePreview();
+    });
     this.listenCommands = new LatestCommand(change => this.sendListen(change), () => {
       this.listenTarget = null;
       this.update(this.getState());
     });
-    scope.onDraw = () => this.overlay();
-    this.plot.addEventListener("wheel", event => this.wheel(event), {passive: false});
+    scope.onDraw = () => {
+      this.overlay();
+      this.showCursor();
+    };
+    this.plot.addEventListener("pointermove", event => {
+      this.cursor = this.drag ? null : this.fraction(event);
+      this.showCursor();
+    });
+    this.plot.addEventListener("pointerleave", () => {
+      this.cursor = null;
+      this.showCursor();
+    });
+    this.surface = document.querySelector(".scope");
+    this.surface.addEventListener("wheel", event => {
+      if (event.target.closest(".scope-plot, #axis, #bandmap")) this.wheel(event);
+    }, {passive: false});
+    // Trackpad pinch must never zoom the whole app, even outside the waterfall.
+    for (const [phase, type] of ["gesturestart", "gesturechange", "gestureend"].entries()) {
+      document.addEventListener(type, event => {
+        event.preventDefault();
+        this.nativePinch(phase, event.scale, event.clientX, event.clientY);
+      }, {passive: false});
+    }
+    document.addEventListener("wheel", event => {
+      if (event.ctrlKey || event.metaKey) event.preventDefault();
+    }, {passive: false});
+    // Linux WebKitGTK delivers touchpad pinch as native GTK events, which never
+    // reach page script; the desktop shell forwards them here (see main.rs).
+    globalThis.__tdigiNativePinch = (phase, scale, x, y) => this.nativePinch(phase, scale, x, y);
     this.plot.addEventListener("pointerdown", event => this.down(event));
     this.plot.addEventListener("pointermove", event => this.move(event));
     this.plot.addEventListener("pointerup", event => this.up(event));
     this.plot.addEventListener("pointercancel", () => this.cancel());
     this.plot.addEventListener("lostpointercapture", () => { if (this.drag) this.cancel(); });
 
-    el("scope-full").onclick = () => {
+    for (const [id, pixels] of [["zoom-in", -100], ["zoom-out", 100]]) {
+      el(id).onclick = () => {
+        const source = this.scope.sourceGeometry();
+        if (this.live && source) this.setView(zoomByPixels(this.currentView(source), source, .5, pixels), source);
+      };
+    }
+    el("span").onclick = el("scope-full").onclick = () => {
       const frame = this.scope.frame;
       if (frame && this.live) this.setView({centerHz: frame.centerHz, spanHz: frame.rateHz});
     };
@@ -155,6 +231,11 @@ export class ListenControls {
     el("listen-settings").onclick = () => {
       el("listen-controls").hidden = !el("listen-controls").hidden;
       el("listen-settings").setAttribute("aria-expanded", String(!el("listen-controls").hidden));
+    };
+    el("dial").onclick = () => {
+      if (el("listen-controls").hidden) el("listen-settings").click();
+      el("listen-frequency").focus();
+      el("listen-frequency").select();
     };
     el("listen-mode").onchange = event => {
       if (!this.live || !this.target?.plan) return;
@@ -232,10 +313,12 @@ export class ListenControls {
       this.drag = null;
       this.preview = null;
       this.viewTarget = null;
+      this.pinch = null;
+      this.scope.previewView?.(null);
       this.viewCommands.clear();
       this.commandError = null;
     }
-    for (const id of ["scope-full", "listen-toggle", "listen-settings"]) el(id).disabled = !this.live;
+    for (const id of ["scope-full", "span", "dial", "zoom-in", "zoom-out", "listen-toggle", "listen-settings"]) el(id).disabled = !this.live;
     for (const node of el("listen-controls").querySelectorAll("input, button, select")) node.disabled = !this.live;
     if (!this.live) {
       if (this.drag) this.cancel();
@@ -368,6 +451,15 @@ export class ListenControls {
     this.listenCommands.submit({...target, viewRevision: null});
   }
 
+  // Cluster selection is confined to the current capture, even on tunable radios.
+  tuneSpot(dialHz) {
+    if (!this.live || !this.target?.plan) return "Start receive to tune Listen.";
+    if (!withinSpan({...this.target.plan, dialHz}, this.radio, this.radio.centerHz))
+      return "Outside the current receive span.";
+    this.change({dialHz}, undefined, null);
+    return null;
+  }
+
   // Keep the view guard of an unsent click unless a new absolute dial replaces it.
   change(patch, enabled, viewRevision = this.listenCommands.pending?.viewRevision ?? null) {
     if (!this.live || !this.target?.plan) return;
@@ -414,12 +506,41 @@ export class ListenControls {
     }
   }
 
-  setView(view, source = this.scope.frame) {
+  /** The viewport the user is working from: latest local request, else what is shown. */
+  currentView(source) {
+    if (this.viewTarget) return {low: this.viewTarget.centerHz - this.viewTarget.spanHz / 2, span: this.viewTarget.spanHz};
+    if (this.scope.preview) return {...this.scope.preview};
+    const requested = this.getState().scopeView;
+    if (requested) return {low: requested.centerHz - requested.spanHz / 2, span: requested.spanHz};
+    const rendered = rfViewport(source);
+    return rendered ? {low: rendered.low, span: rendered.span} : null;
+  }
+
+  settlePreview() {
+    // Once the backend has applied the last request, frames carry the new range.
+    // Keep the preview until such a frame is drawn so nothing snaps back.
+    const deadline = performance.now() + 3000;
+    const check = () => {
+      const frame = this.scope.frame, state = this.getState();
+      if (this.viewTarget || this.viewCommands.busy) return;
+      if (!frame || (frame.viewRevision ?? 0) >= (state?.scopeView?.revision ?? 0)) {
+        this.scope.previewView?.(null);
+      } else if (performance.now() < deadline) {
+        requestAnimationFrame(check);
+      } else {
+        this.scope.previewView?.(null);
+      }
+    };
+    requestAnimationFrame(check);
+  }
+
+  setView(view, source = this.scope.sourceGeometry?.() ?? this.scope.frame) {
     if (!source || !this.live) return;
     const rfEpoch = source.rfEpoch ?? source.epoch;
     if (rfEpoch !== this.radio.rfEpoch || source.sessionId !== this.radio.sessionId
         || (source.receiverId != null && source.receiverId !== this.radio.receiverId)) return;
     this.viewTarget = view;
+    this.scope.previewView?.(view);
     this.viewCommands.submit({...view, receiverId: this.radio.receiverId, sessionId: this.radio.sessionId, rfEpoch});
   }
 
@@ -434,7 +555,9 @@ export class ListenControls {
   }
 
   overlay() {
-    const view = rfViewport(this.scope.frame ?? this.scope.plan), plan = this.plan;
+    const shown = this.scope.preview;
+    const base = rfViewport(this.scope.frame ?? this.scope.plan);
+    const view = shown && base ? {...base, low: shown.low, high: shown.low + shown.span, span: shown.span} : base, plan = this.plan;
     const overlay = el("listen-overlay");
     overlay.hidden = !this.live || !view || !plan;
     if (overlay.hidden) return;
@@ -456,22 +579,65 @@ export class ListenControls {
     }
   }
 
+  showCursor() {
+    const cursor = el("cursor");
+    const view = this.scope.shownView();
+    cursor.hidden = this.cursor == null || !view;
+    if (cursor.hidden) return;
+    cursor.textContent = groupedFreq(view.low + this.cursor * view.span) + " Hz";
+    cursor.style.left = clamp(this.cursor * this.plot.clientWidth, 64, this.plot.clientWidth - 64) + "px";
+  }
+
   fraction(event) {
     const bounds = this.plot.getBoundingClientRect();
     return clamp((event.clientX - bounds.left) / bounds.width, 0, 1);
   }
 
   wheel(event) {
-    if (!this.live || !this.scope.frame) return;
+    // Always stop the browser from scrolling or ctrl+wheel page-zooming over the plot.
     event.preventDefault();
-    const source = this.scope.frame;
-    const requested = this.viewTarget ?? this.getState().scopeView;
-    const rendered = rfViewport(source);
-    const view = requested ? {
-      low: requested.centerHz - requested.spanHz / 2,
-      span: requested.spanHz
-    } : rendered;
-    this.setView(zoomViewport(view, source, this.fraction(event), event.deltaY, event.deltaMode));
+    const source = this.scope.sourceGeometry?.() ?? this.scope.frame;
+    if (!this.live || !source) return;
+    const view = this.currentView(source);
+    if (!view) return;
+    const intent = wheelIntent(event);
+    if (!intent.pixels) return;
+    if (intent.kind === "zoom" && !intent.pinch && event.target?.matches("#axis > span")) {
+      this.step(-Math.sign(intent.pixels));
+      return;
+    }
+    if (intent.kind === "pan") {
+      this.setView(panByPixels(view, source, intent.pixels, this.plot.getBoundingClientRect().width), source);
+    } else {
+      this.setView(zoomByPixels(view, source, this.fraction(event), intent.pixels), source);
+    }
+  }
+
+  /**
+   * Touchpad pinch forwarded by the Linux shell. `scale` is relative to the
+   * gesture start; the waterfall zooms around the frequency under the pointer.
+   * phase: 0 begin, 1 update, 2 end, 3 cancel.
+   */
+  nativePinch(phase, scale, x, y) {
+    const source = this.scope.sourceGeometry?.() ?? this.scope.frame;
+    if (phase === 0) {
+      const bounds = (this.surface ?? this.plot).getBoundingClientRect();
+      const over = x >= bounds.left && x <= bounds.left + bounds.width && y >= bounds.top && y <= bounds.top + bounds.height;
+      if (!this.live || !source || !over) { this.pinch = null; return; }
+      const view = this.currentView(source);
+      if (!view) { this.pinch = null; return; }
+      this.pinch = {view, source, fraction: clamp((x - bounds.left) / bounds.width, 0, 1)};
+      return;
+    }
+    const pinch = this.pinch;
+    if (!pinch) return;
+    if (phase === 1 && scale > 0 && Number.isFinite(scale)) {
+      const spanHz = clamp(pinch.view.span / scale, Math.min(1000, pinch.source.rateHz), pinch.source.rateHz);
+      const centerHz = pinch.view.low + pinch.fraction * pinch.view.span + (.5 - pinch.fraction) * spanHz;
+      this.setView(clampView(centerHz, spanHz, pinch.source), pinch.source);
+    } else if (phase >= 2) {
+      this.pinch = null;
+    }
   }
 
   down(event) {
@@ -484,7 +650,7 @@ export class ListenControls {
       : id === "listen-high-handle" ? "high" : "pan";
     event.preventDefault();
     if (kind !== "pan") event.target.focus();
-    this.drag = {kind, id: event.pointerId, clientX: event.clientX, rfEpoch,
+    this.drag = {kind, id: event.pointerId, clientX: event.clientX, clientY: event.clientY, rfEpoch,
       viewRevision: frame.viewRevision ?? 0, plan: {...this.plan}, view: rfViewport(frame), moved: false,
       source: {centerHz: frame.centerHz, rateHz: frame.rateHz, sessionId: frame.sessionId,
         receiverId: frame.receiverId, rfEpoch}, lastSent: 0};
@@ -495,7 +661,7 @@ export class ListenControls {
     const drag = this.drag;
     if (!this.live || !drag || drag.id !== event.pointerId || drag.rfEpoch !== this.radio?.rfEpoch) return;
     const deltaX = event.clientX - drag.clientX;
-    if (!drag.moved && Math.abs(deltaX) < 4) return;
+    if (!drag.moved && Math.hypot(deltaX, event.clientY - drag.clientY || 0) < 4) return;
     drag.moved = true;
     const delta = deltaX / this.plot.getBoundingClientRect().width * drag.view.span;
     if (drag.kind === "pan") {
@@ -518,7 +684,7 @@ export class ListenControls {
     const drag = this.drag;
     if (!drag || drag.id !== event.pointerId) return;
     if (!this.live || drag.rfEpoch !== this.radio?.rfEpoch) { this.cancel(); return; }
-    if (drag.moved || Math.abs(event.clientX - drag.clientX) >= 4) this.move(event);
+    if (drag.moved || Math.hypot(event.clientX - drag.clientX, event.clientY - drag.clientY || 0) >= 4) this.move(event);
     const preview = this.preview;
     this.drag = null;
     this.preview = null;

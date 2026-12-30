@@ -11,7 +11,7 @@ use tauri::async_runtime::{RwLock, Sender, channel, spawn, spawn_blocking};
 use tdigi_core::{
     adif,
     awards::{AwardStatus, AwardStore, Qso, VuccIndex, VuccStatus},
-    dxcc::{CountryFile, Entity},
+    dxcc::{CountryFile, CountryFiles, Entity},
 };
 
 const STORE_ERROR: &str = "Logbook unavailable. Check storage permissions.";
@@ -41,6 +41,8 @@ struct Admission {
 pub struct AwardData {
     pub countries: Arc<CountryFile>,
     store: Option<AwardStore>,
+    revision: u64,
+    index: std::sync::OnceLock<tdigi_core::awards::AwardIndex>,
     path: PathBuf,
     country_path: PathBuf,
 }
@@ -76,6 +78,8 @@ impl AwardData {
         let _lock = AwardLock(lock);
         let mut latest = AwardStore::load(&self.path)?;
         let result = edit(&mut latest, &self.path)?;
+        self.index.take();
+        self.revision += 1;
         self.store = Some(latest);
         Ok(result)
     }
@@ -90,18 +94,6 @@ impl AwardData {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct CountryFiles {
-    dat: String,
-    csv: String,
-}
-
-impl CountryFiles {
-    fn parse(&self) -> Result<CountryFile, &'static str> {
-        CountryFile::parse_big_cty(&self.dat, &self.csv).map_err(|_| COUNTRY_ERROR)
-    }
-}
-
 impl AwardService {
     pub fn open_for_controller(path: PathBuf, controller: &Controller) -> Self {
         let service = Self::open(path);
@@ -113,11 +105,7 @@ impl AwardService {
     pub fn open(path: PathBuf) -> Self {
         let store = AwardStore::load(&path).ok();
         let country_path = path.with_file_name("cty.json");
-        let countries = tdigi_core::regular_file::read(&country_path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<CountryFiles>(&bytes).ok())
-            .and_then(|files| files.parse().ok())
-            .unwrap_or_else(CountryFile::bundled);
+        let countries = CountryFile::saved_or_bundled(&country_path);
         // Queue accepted imports before yielding. Closing the invoking WebView
         // cannot cancel a save waiting behind another command.
         let (jobs, mut work) = channel::<Box<dyn FnOnce() + Send>>(4);
@@ -132,6 +120,8 @@ impl AwardService {
                 store,
                 path,
                 country_path,
+                revision: 0,
+                index: Default::default(),
             })),
             jobs,
             // Leave room for both import buttons even during a burst of lookups.
@@ -233,7 +223,8 @@ fn save_countries(
     csv: String,
 ) -> Result<(), &'static str> {
     let files = CountryFiles { dat, csv };
-    let countries = files.parse()?;
+    let countries =
+        CountryFile::parse_big_cty(&files.dat, &files.csv).map_err(|_| COUNTRY_ERROR)?;
     let mut data = inner.lock().map_err(|_| STORE_ERROR)?;
     let parent = data.country_path.parent().ok_or(COUNTRY_ERROR)?;
     fs::create_dir_all(parent).map_err(|_| COUNTRY_ERROR)?;
@@ -248,6 +239,7 @@ fn save_countries(
     let countries = Arc::new(countries);
     controller.set_countries(countries.clone());
     data.countries = countries;
+    data.revision += 1;
     Ok(())
 }
 
@@ -355,6 +347,47 @@ fn extra_awards(
 }
 
 #[tauri::command]
+pub async fn get_spots(
+    controller: tauri::State<'_, Controller>,
+    service: tauri::State<'_, AwardService>,
+    since: Option<[u64; 3]>,
+) -> Result<Option<serde_json::Value>, &'static str> {
+    let (feed, grid, config_revision) = controller.spots();
+    {
+        let state = feed.lock().map_err(|_| STORE_ERROR)?;
+        if state.status.is_empty() || state.status == "Off" {
+            let revision = [state.revision, 0, 0];
+            return Ok((since != Some(revision))
+                .then(|| serde_json::json!({"revision":revision,"status":"Off","spots":[]})));
+        }
+    }
+    service
+        .run(&service.lookups, STORE_ERROR, move |inner| {
+            let data = inner.lock().map_err(|_| STORE_ERROR)?;
+            let state = feed.lock().map_err(|_| STORE_ERROR)?;
+            let revision = [state.revision, data.revision, config_revision];
+            if since == Some(revision) {
+                return Ok(None);
+            }
+            let spots = state
+                .recent
+                .iter()
+                .map(|spot| {
+                    let index = data
+                        .store
+                        .as_ref()
+                        .map(|store| data.index.get_or_init(|| store.index()));
+                    spot.report(&data.countries, index, &grid)
+                })
+                .collect::<Vec<_>>();
+            Ok(Some(serde_json::json!({
+                "revision":revision, "status": state.status, "error":state.error, "spots":spots,
+            })))
+        })
+        .await
+}
+
+#[tauri::command]
 pub async fn lookup_awards(
     service: tauri::State<'_, AwardService>,
     queries: Vec<AwardQuery>,
@@ -368,7 +401,7 @@ fn lookup_matches(
 ) -> Result<Vec<AwardMatch>, &'static str> {
     let data = inner.lock().map_err(|_| STORE_ERROR)?;
     let store = data.store.as_ref().ok_or(STORE_ERROR)?;
-    let index = store.index();
+    let index = data.index.get_or_init(|| store.index());
     let extras = extra_awards(store, &queries, &data.countries);
     Ok(queries
         .into_iter()

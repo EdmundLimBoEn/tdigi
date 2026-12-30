@@ -6,7 +6,7 @@ async function desktop(t, bands = [], receivePlan) {
     value: "", textContent: "", children: [], dataset: {}, style: { setProperty() {} }, classList: { toggle() {} },
     addEventListener() {}, setAttribute(key, value) { this[key] = value; },
     append(child) { this.children.push(child); }, replaceChildren() {},
-    querySelectorAll: () => [], getContext: () => ({ clearRect() {} })
+    getBoundingClientRect: () => ({top:0}), querySelector: node, querySelectorAll: () => [], getContext: () => ({ clearRect() {} })
   });
   const nodes = new Map();
   const el = id => {
@@ -84,6 +84,23 @@ test("session status distinguishes failed decoder slots from dropped data", asyn
   render({ ...next, sequence: 6, phase: "idle", kiwiSlices: { 0: stopped(0), 1: stopped(1) },
     counters: { slotsFailedBySlice: { "kiwi1-ft8": 0, "kiwi2-ft8": 1 } } });
   assert.equal(status.textContent, `Failed slots: kiwi2-ft8 ${number(1)} · ${kiwiStatus}`);
+});
+
+test("Listen diagnostics separate starvation and queue loss from retune discards", async t => {
+  const { el, render } = await desktop(t);
+  const drops = el("cw-drops");
+  const listen = { sessionId: 1, monitorDrops: 5, audioStats: { droppedFrames: 480 } };
+  render({ sequence: 1, listen });
+  assert.equal(drops.hidden, true);
+  render({ sequence: 2, listen: { ...listen, monitorOverflows: 2, pcmWriteDrops: 72,
+    audioStats: { underrunEvents: 3, underruns: 128, deviceXruns: 1 } } });
+  assert.equal(drops.hidden, false);
+  for (const [label, count] of [["Listen underruns", 3], ["missing frames", 128],
+    ["device xruns", 1], ["Listen IQ blocks", 2], ["Listen PCM frames", 72]]) {
+    assert.ok(drops.textContent.includes(label + " " + count.toLocaleString()), drops.textContent);
+  }
+  render({ sequence: 3, sessionId: 2 });
+  assert.equal(drops.hidden, true);
 });
 
 test("the band label and buttons follow the live dial until the receiver stops", async t => {

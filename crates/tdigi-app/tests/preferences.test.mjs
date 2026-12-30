@@ -74,3 +74,43 @@ test("correcting a failed opt-out preserves the edited station and keeps consent
   assert.equal(saved.station.antenna, "Dipole");
   assert.equal(saved.reporting.psk_reporter.enabled, false);
 });
+
+test("DE-19 playback is only a suggestion and G90 PTT requires an explicit enable", t => {
+  const controls = new Map();
+  const el = id => {
+    if (!controls.has(id)) controls.set(id, {
+      type: id === "ic705-enable" ? "checkbox" : "text", value:"", options:[],
+      replaceChildren(...options) { this.options = options; }, append() {}, querySelectorAll: () => [],
+      closest: () => ({id:"panel-audio"}), focus() {},
+    });
+    return controls.get(id);
+  };
+  globalThis.document = { getElementById: el, createElement: () => ({}) };
+  globalThis.Option = class { constructor(label, value) { this.value = value; } };
+  t.after(() => { delete globalThis.document; delete globalThis.Option; });
+  const form = new StationPreferences(() => {}, fn => fn(), () => {});
+  const snapshot = {
+    revision: 1, audioDevices:[{id:"out",label:"Codec"}],
+    settings: {
+      station:{call:"W1AW", grid:"FN31", iaru_region:2, antenna:""},
+      source:{settings:{native:{model:"xiegu-g90", port:"COM7"}, device:"input"}},
+      transmit:{enabled:false,ptt:null,output_device:""},
+      decode:{depth:"normal"}, audio:{},
+      highlights:Object.fromEntries(Object.keys(highlightLabels).map(key => [key, {}])),
+      reporting:{psk_reporter:{enabled:false}},
+    },
+  };
+  form.de19 = {port:"COM7", input:"input", output:"out"};
+  el("drawer").open = true;
+  form.accept(snapshot, true);
+  assert.equal(el("ic705-output").value, "out");
+  assert.equal(form.candidate().transmit.enabled, false);
+  el("ic705-enable").checked = true;
+  assert.deepEqual(form.candidate().transmit.ptt, {kind:"xiegu-g90",rts:false});
+  el("g90-method").value = "rts";
+  assert.deepEqual(form.candidate().transmit, {enabled:true,ptt:{kind:"xiegu-g90",rts:true},output_device:"out"});
+  snapshot.settings.source.settings.native.port = "COM8";
+  form.rebase(snapshot);
+  assert.equal(el("ic705-output").value, "");
+  assert.equal(form.candidate().transmit.enabled, false);
+});

@@ -14,7 +14,10 @@ pub struct AudioSinkStats {
     pub rate_hz: u32,
     pub queued_frames: usize,
     pub dropped_frames: u64,
+    /// Missing PCM frames in callbacks that ran short, excluding prefill.
     pub underruns: u64,
+    pub underrun_events: u64,
+    pub device_xruns: u64,
     pub high_water: usize,
     pub device_error: bool,
     pub correction_ppm: f64,
