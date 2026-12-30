@@ -219,7 +219,8 @@ el("record").onclick = () => {
   text("record-error", "");
   void updateRecording(!recording);
 };
-setInterval(() => { if (recording) void updateRecording(); }, 1000);
+// unref lets the Node UI tests exit; browsers return a number, so this is a no-op there.
+setInterval(() => { if (recording) void updateRecording(); }, 1000).unref?.();
 void updateRecording();
 
 function updateControls() {
