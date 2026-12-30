@@ -158,7 +158,11 @@ try:
     rebased=rebase_obs["preferences"]["settings"]
     assert rebased["station"]["antenna"] == "External antenna" and rebased["highlights"]["cq"]["fg"] == "#ffffff",rebased
     mixed=settings_obs["mixed"]
-    assert {s["mode"] for s in mixed["state"]["sessionRequested"]["slices"]}=={"FT8","FT4"},mixed
+    expected_mixed = {"FT8": 14074000, "FT4": 14080000, "RTTY": 14083000, "PSK31": 14070000, "Olivia": 14107000}
+    if os.environ.get("TDIGI_JS8_TEXT") or (shutil.which("js8") and shutil.which("tdigi-js8-text")):
+        expected_mixed["JS8Call"] = 14078000
+    slices = mixed["state"]["sessionRequested"]["slices"]
+    assert sorted((s["mode"], s["dialHz"]) for s in slices) == sorted(expected_mixed.items()), slices
     assert {"CQ K1ABC FN42","K1ABC W9XYZ -12","CQ K2ABC FN31","K2ABC W1XYZ -09"}.issubset(r["message"] for r in mixed["state"]["records"])
     assert all(r["provenance"]=="live" for r in mixed["state"]["records"])
     assert mixed["observation"]["preferences"]["settings"]["audio"]["listen_output"]=="smoke-null"
@@ -204,7 +208,8 @@ try:
     assert any(r["mode"]=="FT4" and r["meters"]==20 and r["region"]==3 and r["dial_hz"]==14080100 for r in freqs["workingFrequencies"])
     ft4_only=settings_obs["feed-ft4-only"]
     assert ft4_only["observation"]["invalidDialUntouched"]
-    assert {s["mode"] for s in ft4_only["state"]["sessionRequested"]["slices"]}=={"FT4"}
+    slices = ft4_only["state"]["sessionRequested"]["slices"]
+    assert sorted((s["mode"], s["dialHz"]) for s in slices) == [("FT4", 14080100), ("PSK31", 14070000)], slices
     assert {r["mode"] for r in ft4_only["state"]["records"]}=={"FT4"}
     assert all(r["dialHz"]==14080100 for r in ft4_only["state"]["records"])
     assert {"CQ K2ABC FN31","K2ABC W1XYZ -09"}.issubset(r["message"] for r in ft4_only["state"]["records"])
@@ -214,10 +219,10 @@ try:
     assert any(row.get("award") == "award_entity" for row in settings_obs["award-feed"]["observation"]["rows"])
     assert ft4_only["state"]["listen"]["error"] and ft4_only["observation"]["audioErrorStatus"],ft4_only["state"]["listen"]
     restart=settings_run(["restart","done"],False)["restart"]["observation"]
-    for mode, tab in restart["panes"].items():
+    assert set(restart["panes"]) == set(all_feed["panes"])
+    for mode, pane in restart["panes"].items():
         hidden = mode in ("JS8Call", "Olivia", "RTTY")
-        assert tab["hidden"] == hidden and (tab["width"] == 0) == hidden, (mode, tab)
-    assert restart["panes"].keys() == all_feed["panes"].keys()
+        assert pane["hidden"] == hidden and (pane["width"] == 0 if hidden else pane["width"] > 0), (mode, pane)
     assert restart["call"]=="K1ABC" and restart["grid"]=="FN42hn"
     assert not restart["preferences"]["reporter"]["enabled"]
     assert restart["preferences"]["clockSync"]=="unavailable"
