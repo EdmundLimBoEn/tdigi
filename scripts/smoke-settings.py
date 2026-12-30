@@ -158,7 +158,11 @@ try:
     rebased=rebase_obs["preferences"]["settings"]
     assert rebased["station"]["antenna"] == "External antenna" and rebased["highlights"]["cq"]["fg"] == "#ffffff",rebased
     mixed=settings_obs["mixed"]
-    assert {s["mode"] for s in mixed["state"]["sessionRequested"]["slices"]}=={"FT8","FT4"},mixed
+    expected_mixed = {"FT8": 14074000, "FT4": 14080000, "RTTY": 14083000, "PSK31": 14070000, "Olivia": 14107000}
+    if os.environ.get("TDIGI_JS8_TEXT") or (shutil.which("js8") and shutil.which("tdigi-js8-text")):
+        expected_mixed["JS8Call"] = 14078000
+    slices = mixed["state"]["sessionRequested"]["slices"]
+    assert sorted((s["mode"], s["dialHz"]) for s in slices) == sorted(expected_mixed.items()), slices
     assert {"CQ K1ABC FN42","K1ABC W9XYZ -12","CQ K2ABC FN31","K2ABC W1XYZ -09"}.issubset(r["message"] for r in mixed["state"]["records"])
     assert all(r["provenance"]=="live" for r in mixed["state"]["records"])
     assert mixed["observation"]["preferences"]["settings"]["audio"]["listen_output"]=="smoke-null"
@@ -170,7 +174,8 @@ try:
     hidden_feed=settings_obs["dx-hidden-feed"]["observation"]
     assert not all_feed["panes"]["JS8Call"]["hidden"] and all_feed["panes"]["FT8"]["width"]>0
     assert all(hidden_feed["panes"][mode]["hidden"] for mode in ("JS8Call","Olivia","RTTY"))
-    assert hidden_feed["panes"]["FT8"]["height"]>all_feed["panes"]["FT8"]["height"]
+    assert hidden_feed["panes"]["FT8"]["width"] > 0 and not any(r["mode"] in ("JS8Call","Olivia","RTTY") for r in hidden_feed["rows"])
+    assert settings_obs["dx-hidden-settings"]["observation"]["tab"]=="panes"
     assert settings_obs["dx-hidden-settings"]["observation"]["preferences"]["settings"]["decode"]["hidden_modes"]==["JS8Call","OLIVIA","RTTY"]
     reporting=settings_obs["reporting"]["observation"]["preferences"]["reporter"]
     assert reporting["enabled"] and reporting["sent"]>0 and datagrams,reporting
@@ -179,14 +184,18 @@ try:
     assert revoked["datagrams"]==len(datagrams), (revoked, len(datagrams))
     fixture_messages={"CQ K1ABC FN42","CQ K2ABC FN31","K1ABC W9XYZ -12","K2ABC W1XYZ -09"}
     default_rows=[r for r in settings_obs["default-colors"]["observation"]["rows"] if r.get("highlight")=="cq"]
-    assert default_rows and all(r["cells"]["db"]=="rgb(203, 213, 225)" and r["cells"]["dt"]=="rgb(110, 231, 183)" and r["cells"]["fr"]=="rgb(110, 231, 183)" for r in default_rows),default_rows
+    def default_tint(r):
+        if r["selected"]:
+            return r["background"] == "rgb(36, 58, 84)" and r["cells"]["message"] == "rgb(239, 240, 242)"
+        return r["cells"]["message"] == "rgb(205, 226, 255)" and r["cells"]["db"] == "rgb(190, 192, 197)"
+    assert default_rows and all(default_tint(r) for r in default_rows),default_rows
     for stage,rule in [("dxcc","new_dxcc"),("grid","new_grid")]:
         rows=[r for r in settings_obs[stage]["observation"]["rows"] if r.get("highlight")==rule and r["message"] in fixture_messages]
-        assert rows and all(r["cells"]["db"]=="rgb(203, 213, 225)" and r["cells"]["dt"]=="rgb(253, 186, 116)" for r in rows),rows
+        assert rows and all(default_tint(r) for r in rows),rows
     colors=settings_obs["colors-feed"]["observation"]
     assert colors["sameSession"] and not colors["preferences"]["reporter"]["enabled"]
     own=[r for r in colors["rows"] if r["message"] in ["CQ K1ABC FN42","K1ABC W9XYZ -12"]]
-    assert own and all(r.get("highlight")=="own_call" and r["background"]=="rgb(27, 31, 42)" and set(r["cells"].values())=={"rgb(253, 164, 175)"} for r in own),own
+    assert own and all(r.get("highlight")=="own_call" and r["background"]=="rgb(27, 31, 42)" and set(r["cells"].values())=={"rgb(140, 191, 255)"} for r in own),own
     stopped=settings_obs["stopped-colors"]["observation"]["rows"]
     assert {r["message"] for r in stopped} >= fixture_messages
     assert all(set(r["cells"].values())=={"rgb(134, 239, 172)"} for r in stopped if r.get("highlight")=="own_call")
@@ -199,7 +208,8 @@ try:
     assert any(r["mode"]=="FT4" and r["meters"]==20 and r["region"]==3 and r["dial_hz"]==14080100 for r in freqs["workingFrequencies"])
     ft4_only=settings_obs["feed-ft4-only"]
     assert ft4_only["observation"]["invalidDialUntouched"]
-    assert {s["mode"] for s in ft4_only["state"]["sessionRequested"]["slices"]}=={"FT4"}
+    slices = ft4_only["state"]["sessionRequested"]["slices"]
+    assert sorted((s["mode"], s["dialHz"]) for s in slices) == [("FT4", 14080100), ("PSK31", 14070000)], slices
     assert {r["mode"] for r in ft4_only["state"]["records"]}=={"FT4"}
     assert all(r["dialHz"]==14080100 for r in ft4_only["state"]["records"])
     assert {"CQ K2ABC FN31","K2ABC W1XYZ -09"}.issubset(r["message"] for r in ft4_only["state"]["records"])
@@ -209,6 +219,10 @@ try:
     assert any(row.get("award") == "award_entity" for row in settings_obs["award-feed"]["observation"]["rows"])
     assert ft4_only["state"]["listen"]["error"] and ft4_only["observation"]["audioErrorStatus"],ft4_only["state"]["listen"]
     restart=settings_run(["restart","done"],False)["restart"]["observation"]
+    assert set(restart["panes"]) == set(all_feed["panes"])
+    for mode, pane in restart["panes"].items():
+        hidden = mode in ("JS8Call", "Olivia", "RTTY")
+        assert pane["hidden"] == hidden and (pane["width"] == 0 if hidden else pane["width"] > 0), (mode, pane)
     assert restart["call"]=="K1ABC" and restart["grid"]=="FN42hn"
     assert not restart["preferences"]["reporter"]["enabled"]
     assert restart["preferences"]["clockSync"]=="unavailable"

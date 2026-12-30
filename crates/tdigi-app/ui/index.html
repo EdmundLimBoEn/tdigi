@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TDIGI — Contest</title>
+<title>TDIGI</title>
 <link rel="stylesheet" href="monitor.css">
 <script type="module" src="ipc.js"></script>
 </head>
@@ -17,25 +17,22 @@
   </form>
 </dialog>
 <header class="titlebar">
-  <div class="brand"><span class="logo" aria-hidden="true">TDG</span><strong>TDIGI</strong><span class="dim">Total Digital</span><span class="dim">·</span><span class="layout-tag">Contest</span></div>
-  <div class="title-mid"><span id="dial" class="freq-big">—</span><span id="band" class="band-pill" hidden></span></div>
-  <div class="title-right"><span id="tx-state" role="status">Not transmitting</span><span id="tx-watchdog">Watchdog off</span><button type="button" id="tx-arm">Arm TX</button><button type="button" id="tx-send" hidden>Send message</button><button type="button" id="tx-stop" aria-keyshortcuts="Control+Alt+Shift+T" title="Stop transmitting (Ctrl+Alt+Shift+T). Not available on Linux Wayland.">Stop TX</button><button id="settings" aria-haspopup="dialog" aria-controls="drawer"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.2 2.2M17.6 17.6l2.2 2.2M2 12h3M19 12h3M4.2 19.8l2.2-2.2M17.6 6.4l2.2-2.2"/></svg> Settings</button></div>
+  <div class="brand" title="Total Digital"><span class="logo" aria-hidden="true"></span>TDIGI</div>
+  <button id="source-picker-shortcut" title="Receiver settings"><span id="source">Choose a source in Settings.</span> ▾</button>
+  <div class="title-mid"><span id="band" hidden></span><button id="dial" disabled title="Edit listening frequency">—</button> MHz</div>
+  <div class="transport">
+    <button id="start" disabled>Start receive</button><button id="stop" disabled>Stop</button>
+    <button id="record" aria-pressed="false" title="Save to Downloads/TDIGI Sessions" disabled>Record</button>
+    <output id="record-time" hidden></output>
+  </div>
+  <button type="button" id="listen-toggle" aria-pressed="false" disabled>Listen</button><output id="listen-status" role="status"></output><button type="button" id="listen-settings" aria-controls="listen-controls" aria-expanded="false" disabled>Audio ▾</button>
+  <button id="inspector-toggle" aria-pressed="true" aria-controls="inspector" aria-label="Call history" title="Call history"><svg viewBox="0 0 20 20"><rect x="1" y="3" width="18" height="14" rx="3"/><path d="M13 3v14"/></svg></button>
+  <button id="settings" aria-haspopup="dialog" aria-controls="drawer"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.2 2.2M17.6 17.6l2.2 2.2M2 12h3M19 12h3M4.2 19.8l2.2-2.2M17.6 6.4l2.2-2.2"/></svg> Settings</button>
 </header>
-<div class="banner" id="swl">SWL MODE — RX ONLY, TX DISABLED</div>
 <div class="toolbar" id="tci-tx" hidden>
   <label for="tci-message">TCI message</label>
   <input id="tci-message" type="text" maxlength="35" autocomplete="off" spellcheck="false">
   <button type="button" id="tci-send" disabled>Send once</button>
-</div>
-<div class="toolbar">
-  <span id="source" title="Source">Choose a source in Settings.</span>
-  <div class="seg" id="bands" aria-label="Band"></div>
-  <div class="spacer"></div>
-  <span id="phase" class="pill">idle</span>
-  <button id="start" disabled>Start receive</button><button id="stop" disabled>Stop</button>
-  <div class="mults" hidden></div>
-  <span class="stat"><b id="records">0</b> decodes</span>
-  <label for="filter" class="dim">Show</label><select id="filter"><option value="all">All</option><option value="cq">CQ</option></select>
 </div>
 <form id="openhpsdr-send" class="toolbar" hidden>
   <label for="openhpsdr-message">OpenHPSDR message</label>
@@ -43,12 +40,23 @@
   <button id="openhpsdr-submit" type="submit" disabled>Send once</button>
 </form>
 <p id="error" class="error" role="alert" hidden></p>
+<div id="record-error" role="alert"></div>
+<div class="bandbar">
+  <div class="seg" id="bands" aria-label="Band"></div>
+  <div class="spacer"></div>
+  <span id="swl">SWL MODE — RX ONLY, TX DISABLED</span>
+  <span id="tx-state" role="status">Not transmitting</span><span id="tx-watchdog">Watchdog off</span><button type="button" id="tx-arm">Arm TX</button><button type="button" id="tx-send" hidden>Send message</button><button type="button" id="tx-stop" aria-keyshortcuts="Control+Alt+Shift+T" title="Stop transmitting (Ctrl+Alt+Shift+T). Not available on Linux Wayland.">Stop TX</button>
+</div>
 <section class="scope" aria-label="Shared spectrum">
   <div class="bandmap" id="bandmap"></div>
   <div class="scope-plot">
     <canvas id="trace" aria-label="RF spectrum trace"></canvas>
     <canvas id="waterfall" aria-label="RF waterfall"></canvas>
+    <div id="power-scale" aria-hidden="true"></div>
+    <div id="elapsed" aria-hidden="true"></div>
     <div id="markers"></div>
+    <span id="cursor" hidden></span>
+    <div id="signal" hidden><span></span></div>
     <div id="listen-overlay" hidden>
       <div id="listen-passband"></div>
       <button id="listen-marker" type="button" aria-label="Listening frequency"></button>
@@ -57,7 +65,6 @@
     </div>
   </div>
   <div class="axis" id="axis"></div>
-  <div class="scale"><span id="scale-floor">— dBFS</span><div class="gradient"></div><span id="scale-ceiling">— dBFS</span><span id="scope-info" class="dim">Relative dBFS / FFT bin</span><span class="spacer"></span><span id="scope-status">Waiting for IQ</span><button type="button" id="scope-full" disabled>Full IQ span</button><button type="button" id="listen-toggle" aria-pressed="false" disabled>Listen</button><output id="listen-status" role="status"></output><button type="button" id="listen-settings" aria-controls="listen-controls" aria-expanded="false" disabled>Audio ▾</button></div>
   <div id="listen-controls" hidden>
     <label>Mode <select id="listen-mode"><option>AM</option><option>NFM</option><option>WFM</option><option>USB</option><option>LSB</option><option>CW</option></select></label>
     <label>Freq (MHz) <input id="listen-frequency" type="text" inputmode="decimal" spellcheck="false"></label>
@@ -73,15 +80,34 @@
   </div>
 </section>
 <section id="kiwi-slices" aria-label="Receiver slices" hidden></section>
-<main class="grid" id="panels" aria-label="Activity"></main>
-<div class="log-bar" hidden></div>
+<nav class="log-tools" aria-label="Activity">
+  <div id="mode-tabs"><button id="all-modes">All</button></div>
+  <div class="spacer"></div>
+  <select id="filter" aria-label="Show"><option value="all">All messages</option><option value="cq">CQ only</option><option value="mine">My call</option></select>
+  <button id="columns" title="Decode columns" aria-label="Decode columns"><svg viewBox="0 0 20 20"><path d="M2 6h9m4 0h3M2 14h3m4 0h9"/><circle cx="13" cy="6" r="2"/><circle cx="7" cy="14" r="2"/></svg></button>
+  <button id="pane-menu" popovertarget="pane-options">Panes ▾</button>
+  <button id="panes" aria-haspopup="dialog" aria-controls="drawer" disabled>Panes settings</button>
+  <div id="pane-options" popover><div id="pane-checks" role="group" aria-label="Visible modes"></div><button id="decoder-settings">Decoder settings…</button></div>
+  <div id="zoom"><button id="zoom-out" aria-label="Zoom out">−</button><button id="span" title="Reset zoom" disabled></button><button id="zoom-in" aria-label="Zoom in">+</button>
+    <button type="button" id="scope-full" disabled>Full IQ span</button></div>
+</nav>
+<main>
+  <div id="panels" aria-label="Activity">
+    <div class="rows" id="combined" tabindex="0">
+      <table class="decode-table" aria-label="All messages"><thead><tr></tr></thead><tbody></tbody></table>
+      <p class="empty">No decoded messages yet.</p>
+    </div>
+  </div>
+  <aside id="inspector" aria-label="Call history"></aside>
+</main>
 <footer class="statusbar">
   <div class="status-line">
     <span id="heartbeat" role="status" title="Waiting for backend" aria-label="Waiting for backend"></span>
-    <span class="call" id="station"></span><span id="receiver-status"></span>
+    <span id="phase">idle</span><span class="stat"><b id="records">0</b> decodes</span><span class="call" id="station"></span><span id="receiver-status"></span>
     <details class="receiver-detail">
       <summary>IQ</summary>
       <div class="receiver-metrics">
+        <div class="scale"><span id="scale-floor">— dBFS</span><span id="power-key" aria-hidden="true"></span><span id="scale-ceiling">— dBFS</span><span id="scope-info" class="dim">Relative dBFS / FFT bin</span><span id="scope-status">Waiting for IQ</span></div>
         <span>RF center <b id="center">—</b></span><span>Sample rate <b id="rate">—</b></span><span>Gain <b id="gain">—</b></span>
         <span id="config-label"></span><span>IQ <b id="captured">—</b></span><span>Lost samples <b id="lost">—</b></span><span>Overflows <b id="overflows">—</b></span><span>Unknown gaps <b id="unknown">—</b></span><span>Slots <b id="slots">—</b></span><span>Dropped slots <b id="dropped">—</b></span><span>Clipped PCM <b id="clipped">—</b></span><span id="cw-drops" hidden></span><span id="timing"></span>
       </div>
@@ -100,6 +126,7 @@
     <button type="button" role="tab" id="tab-frequencies" aria-controls="panel-frequencies" aria-selected="false" tabindex="-1">Frequencies</button>
     <button type="button" role="tab" id="tab-reporting" aria-controls="panel-reporting" aria-selected="false" tabindex="-1">Reporting</button>
     <button type="button" role="tab" id="tab-colors" aria-controls="panel-colors" aria-selected="false" tabindex="-1">Colors</button>
+    <button type="button" role="tab" id="tab-panes" aria-controls="panel-panes" aria-selected="false" tabindex="-1">Panes</button>
     <button type="button" role="tab" id="tab-advanced" aria-controls="panel-advanced" aria-selected="false" tabindex="-1">Advanced</button>
   </nav>
   <p id="edit-status" role="status"></p>
@@ -176,8 +203,13 @@
           <option value="k4">Elecraft K4</option><option value="kx3">Elecraft KX3</option>
         </select>
         <fieldset id="native-cat" hidden disabled>
-          <p>Disable serial keying and USB SEND before connecting. Use VFO A or Main and turn off automatic CAT updates.</p>
+          <p id="native-advice">Disable serial keying and USB SEND before connecting. Use VFO A or Main and turn off automatic CAT updates.</p>
           <p id="native-route"></p>
+          <div id="g90-setup" hidden>
+            <p>Untested on hardware. Connect ACC on the body and COMM on the head. Receive first in USB-D. Test PTT at low power into a dummy load.</p>
+            <p id="g90-match" role="status"></p>
+            <button id="g90-detect" type="button">Find DE-19</button>
+          </div>
           <label for="native-port">CAT serial port</label>
           <input id="native-port" list="serial-ports" required spellcheck="false">
           <label for="native-baud">Baud rate</label>
@@ -279,6 +311,9 @@
       </div>
       <label for="iaru-region">IARU Region:</label>
       <select id="iaru-region"><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
+      <h3>Session recording</h3>
+      <label><input id="record-iq" type="checkbox"> Include raw IQ in the next recording</label>
+      <p>Allow about 16 MB/s at 2.048 Msps. Audio and decodes are always saved.</p>
       <h3>Station Information</h3>
       <label for="station-antenna">Antenna Description</label><input id="station-antenna" type="text" maxlength="128">
       <label for="adif-file">ADIF log</label><input id="adif-file" type="file" accept=".adi,.adif,text/plain">
@@ -293,10 +328,15 @@
       <label for="audio-output">Output:</label>
       <select id="audio-output"></select>
       <fieldset id="ic705-tx" hidden>
-        <legend>IC-705 transmit</legend>
-        <p>Use USB-D, USB modulation, simplex and a 3-minute timeout. Verify the output on a dummy load.</p>
+        <legend id="native-tx-title">IC-705 transmit</legend>
+        <p id="ic705-advice">Use USB-D, USB modulation, simplex and a 3-minute timeout. Verify the output on a dummy load.</p>
         <label for="ic705-output">Transmit audio output</label><select id="ic705-output"></select>
-        <label><input type="checkbox" id="ic705-enable"> Enable IC-705 CAT PTT</label>
+        <div id="g90-ptt" hidden>
+          <p>Untested on hardware. Check the output, simplex and USB-D. Verify release into a dummy load.</p>
+          <label for="g90-method">PTT method</label>
+          <select id="g90-method"><option value="cat">CAT</option><option value="rts">RTS on CAT port</option></select>
+        </div>
+        <label><input type="checkbox" id="ic705-enable"> <span id="native-enable-label">Enable IC-705 CAT PTT</span></label>
       </fieldset>
       <p id="audio-device-status" role="status"></p>
     </section>
@@ -359,12 +399,16 @@
       <p>New Grid / New DXCC: Heard this session</p>
       <div id="color-rules"></div>
     </section>
+    <section id="panel-panes" role="tabpanel" aria-labelledby="tab-panes" hidden>
+      <h3 id="pane-heading">Decode panes</h3>
+      <p>Show the modes you want to decode. Hidden modes stop decoding. Keep at least one mode in your receive plan selected.</p>
+      <p id="panes-locked" hidden>Stop receive to change panes.</p>
+      <div id="mode-visibility" role="group" aria-labelledby="pane-heading"></div>
+      <p>PSK31 appears only while active.</p>
+    </section>
     <section id="panel-advanced" role="tabpanel" aria-labelledby="tab-advanced" hidden>
       <label for="decode-depth">Decode depth</label>
       <select id="decode-depth"><option value="fast">Fast</option><option value="normal">Normal</option><option value="deep">Deep</option></select>
-      <h3>Decoder modes</h3>
-      <p>Hidden modes stop decoding when the receiver starts. Keep a mode used by your receive plan enabled.</p>
-      <div id="mode-visibility" class="toggle-list"></div>
       <h3>Decode columns</h3>
       <p>Distance uses the decoded grid when available. A ~ value is estimated from the DXCC country centre.</p>
       <div id="decode-columns" class="toggle-list"></div>

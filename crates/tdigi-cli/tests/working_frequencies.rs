@@ -50,9 +50,13 @@ working_frequencies:
         lines[0],
         "region\tmeters\tmode\tprofile\tdial_hz\tenabled\tvisible\torigin"
     );
-    assert_eq!(lines.len(), 18);
+    assert_eq!(lines.len(), 54);
     assert!(lines[1..].iter().all(|line| line.starts_with("2\t")));
     assert!(!table.contains("\t60\t") && !table.contains("PRIVATE"));
+    let lines: Vec<_> = lines
+        .into_iter()
+        .filter(|line| line.contains("\tFT") || line.starts_with("region"))
+        .collect();
     assert_eq!(lines[1], "2\t160\tFT8\t-\t1840000\ttrue\ttrue\tdefault");
     assert_eq!(lines[3], "2\t80\tFT4\t-\t3575000\ttrue\tfalse\tdefault");
     assert_eq!(lines[5], "2\t40\tFT4\t-\t7250000\ttrue\tfalse\toverride");
@@ -85,6 +89,7 @@ working_frequencies:
         rows,
         [
             "3\t20\tCW\t-\t14059300\ttrue\ttrue\tdefault",
+            "3\t20\tPSK31\t31.25 baud\t14070000\ttrue\ttrue\tdefault",
             "3\t20\tFT8\t-\t14074000\ttrue\ttrue\toverride",
             "3\t20\tJS8Call\tFast\t14078000\tfalse\tfalse\toverride",
             "3\t20\tJS8Call\tNormal\t14078000\ttrue\tfalse\toverride",

@@ -1852,3 +1852,16 @@ fn retune_before_worker_start_does_not_mark_live_decodes_off_air() {
     assert_eq!(sent.off_air, Some(false));
     assert_eq!(header(&receive(&listener)), (2, 6, "TDIGI".into()));
 }
+
+#[test]
+fn decode_wire_preserves_resolved_and_unknown_hash_brackets() {
+    let mut planner = Planner::default();
+    planner.configure(Some(config(target())));
+    planner.begin_session(true);
+    for text in ["<PA9XYZ> <G4ABC> 580256 KP40HU", "<...> <PJ4/K1ABC> RR73"] {
+        let packets = planner.decode(&decode("ft8", 14_074_000, Mode::Ft8, text));
+        let packet = packets.last().unwrap();
+        let wire = encode::encode(&packet.id, &packet.message).unwrap();
+        assert_eq!(parse_decode(&wire).unwrap().unwrap().message, text);
+    }
+}

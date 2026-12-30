@@ -78,7 +78,7 @@ if [[ -n "${TDIGI_JS8_TEXT:-}" ]]; then
   /usr/bin/python3 scripts/a2-composite.py "$tmp"
 fi
 export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 XDG_RUNTIME_DIR="$tmp/runtime"
-xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- python3 - "$app" "$tmp" "$out" "$root/crates/tdigi-cli/tests/data/expected.tsv" "$root/crates/tdigi-cli/tests/data/combined-expected.tsv" "$root/docs/mockups/preview-1.png" "$bundled" "$missing" "$extract" <<'PY'
+xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- python3 - "$app" "$tmp" "$out" "$root/crates/tdigi-cli/tests/data/expected.tsv" "$root/crates/tdigi-cli/tests/data/combined-expected.tsv" "$root/docs/review/call-history/mockup-1440.png" "$bundled" "$missing" "$extract" <<'PY'
 import json, math, os, pathlib, shutil, signal, socket, subprocess, sys, threading, time
 from collections import Counter
 app, tmp, out, expected_path, combined_path, mockup, bundled, missing, extract = sys.argv[1:]
@@ -130,7 +130,7 @@ def run(config, filename, capture=False, compact=False, env=None):
                 print("Replay screenshot:", png.resolve())
                 if capture is True:
                     comparison = out / ("tdigi-compact-comparison.png" if compact else "tdigi-replay-comparison.png")
-                    subprocess.run(["convert", str(png), mockup, "+append", str(comparison)], check=True)
+                    subprocess.run(["convert", mockup, str(png), "+append", str(comparison)], check=True)
                     print("Replay comparison:", comparison.resolve())
                 ready.touch()
                 assert process.wait(timeout=10) == 0
@@ -146,14 +146,16 @@ def run(config, filename, capture=False, compact=False, env=None):
     print("Webview observation:", report)
     return data
 
+LOG_COLUMNS = ["UTC", "SGT", "Mode", "dB", "DT", "Hz", "Message", "Call", "DXCC", "km"]
+
 def assert_layout(data, expected_slices, expected_band):
     layout = data["layout"]
-    assert [p["mode"] for p in layout["panels"]] == ["FT8", "FT4", "JS8Call", "Olivia", "RTTY", "CW"], layout
+    assert [p["mode"] for p in layout["panels"]] == ["FT8", "FT4", "JS8Call", "Olivia", "RTTY", "CW", "PSK31"], layout
     assert len(layout["gridColumns"].split()) == 2, layout
     assert [b["name"] for b in layout["bands"]] == ["160 m", "80 m", "60 m", "40 m", "30 m", "20 m", "17 m", "15 m", "12 m", "10 m"], layout
     plan = data["state"]["sessionRequested"]
+    assert {s["name"] for s in plan["slices"]} == set(expected_slices), plan
     assert {m["name"] for m in layout["markers"]} == set(expected_slices), layout
-    assert {name for p in layout["panels"] for name in p["slices"].split(",") if name} == set(expected_slices), layout
     assert [b["name"] for b in layout["bands"] if b["selected"]] == [expected_band], layout
     for marker in layout["markers"]:
         configured = next(s for s in plan["slices"] if s["name"] == marker["name"])
@@ -163,23 +165,24 @@ def assert_layout(data, expected_slices, expected_band):
         whole, fraction = f'{marker["dialHz"] / 1e6:.6f}'.split(".")
         assert marker["label"] == marker["mode"] + " " + whole + "." + fraction.rstrip("0").ljust(3, "0"), marker
     for panel in layout["panels"]:
-        assert panel["headers"] == (["UTC", "SGT", "dB", "DT", "Freq", "Call", "DXCC", "km", "Message"] if panel["mode"] in ("FT8", "FT4") else ["UTC", "SGT", "SNR", "Freq", "Call", "DXCC", "km", "Message"] if panel["mode"] == "JS8Call" else ["UTC", "SGT", "Freq", "Call", "DXCC", "km", "Text"]), panel
+        assert panel["headers"] == LOG_COLUMNS, panel
         assert all(row["mode"] == panel["mode"] for row in panel["rows"]), panel
         for row in panel["rows"]:
             observed, = [r for r in data["rows"] if r["cells"][-1] == row["message"]]
-            assert row["utc"] == observed["cells"][0][-8:-3].replace(":", ""), row
-            assert row["sgt"] == observed["cells"][1][-8:-3].replace(":", ""), row
+            assert row["utc"].split(".")[0] == observed["cells"][0][-8:], row
+            assert row["sgt"].split(".")[0] == observed["cells"][1][-8:], row
             assert row["cq"] == row["message"].startswith("CQ "), row
             assert row["dtFits"], row
         assert (panel["active"] == "true") == (data["phase"] == "running" and any(data["state"]["sliceStates"].get(s, {}).get("phase") == "capturing" for s in panel["slices"].split(","))), panel
-        if not panel["slices"]:
-            assert panel["meta"] == "Inactive" and not panel["rows"], panel
+        expected = [s["name"] for s in plan["slices"] if s["mode"] == panel["mode"]]
+        assert panel["slices"] == ",".join(expected), panel
+        if not expected:
+            assert panel["meta"] == "Not in this band plan" and not panel["rows"], panel
     assert "UTC" in layout["status"] and "SGT" in layout["status"] and "Center" in layout["status"], layout
     controls = layout["txControls"]
     ids = [control.split('id="', 1)[1].split('"', 1)[0] if 'id="' in control else control for control in controls]
-    required = {"tx-arm", "tx-stop", "tx-stop-dialog"}
-    allowed = required | {"tx-send", "ic705-output", "ic705-enable"}
-    assert required <= set(ids) and set(ids) <= allowed and len(ids) == len(set(ids)), controls
+    expected_controls = {"tx-arm", "tx-stop", "tx-stop-dialog", "tx-send", "ic705-output", "ic705-enable", "g90-method"}
+    assert Counter(ids) == Counter(expected_controls), controls
 
 idle = run(None, "idle.json")
 assert idle["phase"] == "idle" and not idle["rows"], idle
@@ -212,25 +215,13 @@ assert "14.074.000" == spectrum["dial"] and "13.930" in spectrum["axis"] and "14
 if bundled:
     print("Bundled decoder verified:", data["state"]["effective"]["decoderPath"])
     sys.exit(0)
-# Independent pixel oracle: compare every max-pooled column to the median-ranged mockup classic palette.
+# Independent pixel oracle: compare every max-pooled column to the median-ranged blue power scale.
 # The fixture peaks are on the positive-frequency side of the FFT.
 def palette(level):
-    v = level / 255
-    if v < .22:
-        t = v/.22
-        rgb = (4+8*t, 6+18*t, 14+50*t)
-    elif v < .45:
-        t = (v-.22)/.23
-        rgb = (8+10*t, 24+70*t, 64+110*t)
-    elif v < .65:
-        t = (v-.45)/.20
-        rgb = (18+20*t, 94+90*t, 174-40*t)
-    elif v < .82:
-        t = (v-.65)/.17
-        rgb = (38+180*t, 184+40*t, 134-90*t)
-    else:
-        t = (v-.82)/.18
-        rgb = (218+37*t, 224+31*t, 44+200*t)
+    stops = [(4,6,9), (11,17,27), (26,56,89), (65,127,197), (154,206,255), (243,249,255)]
+    i = min(4, level // 51)
+    t = level - i*51
+    rgb = [(a*(51-t)+b*t)/51 for a,b in zip(stops[i],stops[i+1])]
     return [round(c) for c in rgb] + [255]
 
 def check_pixels(spectrum, bins):
@@ -257,8 +248,16 @@ assert "Next: rtl_tcp · 7.074.000" in reg["source"], reg["source"]
 assert data["state"]["requested"]["dialHz"] == 7074000
 assert data["state"]["requested"]["centerHz"] == 7010000
 assert data["state"]["requested"]["rateHz"] == 2048000
-expected_next = {"FT8": 7074000, "FT4": 7047500, "CW": 7029300}
-assert {s["mode"]: s["dialHz"] for s in data["state"]["requested"]["slices"]} == expected_next
+requested = data["state"]["requested"]
+expected_next = {"FT8": 7074000, "FT4": 7047500, "CW": 7029300,
+                 "RTTY": 7045000, "PSK31": 7070000, "Olivia": 7072000}
+if os.environ.get("TDIGI_JS8_TEXT") or (shutil.which("js8") and shutil.which("tdigi-js8-text")):
+    expected_next["JS8Call"] = 7078000
+    assert not requested["plannedSlices"], requested
+else:
+    js8, = requested["plannedSlices"]
+    assert (js8["mode"], js8["dialHz"], js8["inactiveReason"]) == ("JS8Call", 7078000, "missingJs8Helpers"), js8
+assert sorted((s["mode"], s["dialHz"]) for s in requested["slices"]) == sorted(expected_next.items()), requested
 assert data["state"]["sessionRequested"]["dialHz"] == 14074000
 before, resized, after = (reg[key] for key in ("before", "resized", "after"))
 assert before["rows"] == resized["rows"] == after["rows"] > 0
@@ -290,7 +289,7 @@ def assert_mixed(combined):
         slice_name, dial, utc, mode, df = oracle[record["message"]]
         assert (record["slice"], record["dialHz"], record["slotUtc"], record["mode"]) == (slice_name, int(dial), utc, mode), record
         assert abs(record["dfHz"] - int(df)) <= 4, record
-    # Both mode panels have room for their two golden rows at 1440×900.
+    # The unified log has room for all four golden rows at 1440×900.
     assert Counter((row["cells"][2], row["cells"][-1]) for row in combined["rows"]) == Counter(
         (mode, message) for _, _, _, mode, _, message in expected_combined), combined
     for row in combined["rows"]:
@@ -301,6 +300,12 @@ def assert_mixed(combined):
 
 
 assert_mixed(combined)
+history = combined["layout"]["historyCheck"]
+assert history["order"] == ["K2ABC W1XYZ -09", "CQ K1ABC FN42", "K1ABC W9XYZ -12", "CQ K2ABC FN31"], history
+assert history["station"] == history["marker"] == "K1ABC" and history["jump"] == "CQ K1ABC FN42", history
+assert history["menu"] and history["hidden"] == ["K2ABC W1XYZ -09", "CQ K2ABC FN31"], history
+assert history["single"] == ["FT8", "FT8"] and history["restored"] == history["order"], history
+assert history["cq"] == ["CQ K1ABC FN42", "CQ K2ABC FN31"], history
 compact = run("m3-ft8-ft4-file.yaml", "compact-replay.json", capture=True, compact=True)
 assert compact["phase"] == "finished", compact
 numeric = compact["compactNumeric"]
@@ -308,8 +313,9 @@ assert numeric["width"] == 1024 and len(numeric["panels"]) == 6, numeric
 for panel in numeric["panels"]:
     assert all(cell["fits"] for cell in panel["cells"]), panel
     texts = [cell["text"] for cell in panel["cells"]]
-    expected_cells = ["1600", "0000", "-24", "-0.2", "2200"] if panel["mode"] in ("FT8", "FT4") else (
-        ["1600", "0000", "-24", "14.076.200"] if panel["mode"] == "JS8Call" else ["1600", "0000", "14.074.700" if panel["mode"] == "CW" else "14.075.500" if panel["mode"] in ("RTTY", "Olivia") else "14.076.200"])
+    expected_cells = ["16:00:15", "00:00:15"] + (
+        ["—", "—", "700"] if panel["mode"] == "CW" else
+        ["-24", "-0.2", "1500" if panel["mode"] in ("RTTY", "Olivia") else "2200"])
     assert texts == expected_cells, panel
 # Native discovery still finds the system decoder when PATH is empty.
 empty_path = tmp / "no-decoder-path"
@@ -341,7 +347,7 @@ for record in cw["records"]:
     assert record["snrDb"] is None and record["dtS"] is None, record
 panel, = [panel for panel in cw["layout"]["panels"] if panel["mode"] == "CW"]
 assert panel["active"] == "false" and panel["slices"] == "cw", panel
-assert panel["headers"] == ["UTC", "SGT", "Freq", "Call", "DXCC", "km", "Text"], panel
+assert panel["headers"] == LOG_COLUMNS, panel
 assert len(panel["rows"]) == 1 and panel["rows"][0]["message"] == "CQ TEST", panel
 assert [marker["label"] for marker in cw["layout"]["markers"]] == ["CW 14.0593"], cw
 assert len(cw["rows"]) == 1 and cw["rows"][0]["cells"][2] == "CW" and cw["rows"][0]["cells"][-1] == "CQ TEST", cw
@@ -350,21 +356,22 @@ rtty = run("rtty.yaml", "rtty-replay.json", capture="tdigi-rtty-replay.png")
 assert rtty["phase"] == "finished" and rtty["error"] is None, rtty
 assert "".join(r["message"] for r in rtty["records"]) == "CQ TEST 73", rtty
 panel, = [p for p in rtty["layout"]["panels"] if p["mode"] == "RTTY"]
-assert panel["active"] == "false" and panel["headers"] == ["UTC", "SGT", "Freq", "Call", "DXCC", "km", "Text"], panel
+assert panel["active"] == "false" and panel["headers"] == LOG_COLUMNS, panel
 assert panel["rows"][0]["message"] == "CQ TEST 73", panel
 
 psk = run("psk.yaml", "psk-replay.json", capture="tdigi-psk31-replay.png")
 assert psk["phase"] == "finished" and psk["error"] is None, psk
 assert "".join(r["message"] for r in psk["records"]) == "CQ TEST 73", psk
-# The PSK31 pane is hidden once its finished session is inactive, so it is absent from the visible layout.
-assert not [p for p in psk["layout"]["panels"] if p["mode"] == "PSK31"], psk["layout"]["panels"]
+panel, = [p for p in psk["layout"]["panels"] if p["mode"] == "PSK31"]
+assert panel["active"] == "false" and "".join(row["message"] for row in reversed(panel["rows"])) == "CQ TEST 73", panel
+
 
 for tones in (8, 16):
     oli = run(f"olivia{tones}.yaml", f"olivia{tones}-replay.json", capture=f"tdigi-olivia{tones}-replay.png")
     assert oli["phase"] == "finished" and oli["error"] is None, oli
     assert "".join(r["message"] for r in oli["records"]) == "CQ TEST 73", oli
     panel, = [p for p in oli["layout"]["panels"] if p["mode"] == "Olivia"]
-    assert panel["active"] == "false" and panel["headers"] == ["UTC", "SGT", "Freq", "Call", "DXCC", "km", "Text"], panel
+    assert panel["active"] == "false" and panel["headers"] == LOG_COLUMNS, panel
     assert "".join(row["message"] for row in reversed(panel["rows"])) == "CQ TEST 73", panel
     negative = run(f"olivia{tones}-lsb.yaml", f"olivia{tones}-lsb-replay.json")
     assert negative["phase"] == "finished" and not negative["records"], negative
@@ -377,7 +384,7 @@ if (tmp / "examples" / "js8.yaml").exists():
     assert record["message"] == js8_expected and record["mode"] == "JS8Call", record
     assert record["dialHz"] == 14078000 and abs(record["dfHz"] - 1500) <= 5, record
     panel, = [p for p in js8["layout"]["panels"] if p["mode"] == "JS8Call"]
-    assert panel["active"] == "false" and panel["headers"] == ["UTC", "SGT", "SNR", "Freq", "Call", "DXCC", "km", "Message"], panel
+    assert panel["active"] == "false" and panel["headers"] == LOG_COLUMNS, panel
     assert panel["rows"][0]["message"] == js8_expected, panel
 
     # One IQ capture drives both JT9 workers, JS8 and five streaming channels.
@@ -397,7 +404,7 @@ if (tmp / "examples" / "js8.yaml").exists():
     # Finished sessions show their panes inactive, as in the single-mode checks above;
     # each visible pane must still list its decoded rows.
     panels = {p["mode"]: p for p in composite["layout"]["panels"]}
-    assert set(panels) == {"FT8", "FT4", "JS8Call", "Olivia", "RTTY", "CW"}, composite["layout"]["panels"]
+    assert set(panels) == {"FT8", "FT4", "JS8Call", "Olivia", "RTTY", "CW", "PSK31"}, composite["layout"]["panels"]
     assert all(p["active"] == "false" for p in panels.values()), composite["layout"]["panels"]
     composite_rows = {
         "FT8": ["CQ K1ABC FN42", "K1ABC W9XYZ -12"],
@@ -405,6 +412,7 @@ if (tmp / "examples" / "js8.yaml").exists():
         "JS8Call": [js8_expected],
         "Olivia": ["CQ TEST 73", "CQ TEST 73"],
         "RTTY": ["CQ TEST 73"],
+        "PSK31": ["CQ TEST 73"],
         "CW": ["CQ TEST"],
     }
     for mode, expected_rows in composite_rows.items():
@@ -748,8 +756,8 @@ with subprocess.Popen([app, "--smoke-report", str(report), "--smoke-band-dir", s
             y = int(geometry["Y"]) + math.ceil(chip["bottom"]) - 1
             return subprocess.check_output(["convert", str(png), "-crop", f"1x1+{x}+{y}",
                                             "+repage", "-depth", "8", "rgb:-"])
-        assert underline("40 m") == bytes((110, 231, 183)), "40 m selected underline not painted"
-        assert underline("20 m") != bytes((110, 231, 183)), "Stale 20 m underline still painted"
+        assert underline("40 m") == bytes((140, 191, 255)), "40 m selected underline not painted"
+        assert underline("20 m") != bytes((140, 191, 255)), "Stale 20 m underline still painted"
         stop = switched["layout"]["stop"]
         next_band, = [b for b in switched["layout"]["bands"] if b["name"] == "20 m"]
         subprocess.run(["xdotool", "mousemove", "--window", window, str(round(stop["x"])), str(round(stop["y"])),

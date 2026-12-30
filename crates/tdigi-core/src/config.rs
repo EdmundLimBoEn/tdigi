@@ -30,9 +30,19 @@ pub enum Profile {
     Converter,
 }
 
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InactiveReason {
+    OutsideUsableSpan,
+    MissingJs8Helpers,
+    Disabled,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    #[serde(skip)]
+    pub inactive_slices: Vec<(Slice, InactiveReason)>,
     #[serde(rename = "station")]
     pub(crate) _station: Option<Station>,
     #[serde(deserialize_with = "deserialize_swl")]
@@ -458,12 +468,15 @@ impl Config {
             slices,
             depth: Depth::Normal,
             kiwi_preset: None,
+            inactive_slices: Vec::new(),
         }
     }
 
     /// Apply a session-only mode filter to the current and negotiated receive plans.
     pub fn retain_modes(&mut self, enabled: impl Fn(Mode) -> bool) -> Result<()> {
         self.slices.retain(|slice| enabled(slice.mode));
+        self.inactive_slices
+            .retain(|(slice, _)| enabled(slice.mode));
         if let Source::WebSdr { extra_slices, .. } = &mut self.source {
             for extra in extra_slices.iter_mut() {
                 extra.slices.retain(|slice| enabled(slice.mode));
@@ -589,6 +602,7 @@ impl Config {
         }
         validate_desktop(&next)?;
         next.kiwi_preset = None;
+        next.inactive_slices.clear();
         *self = next;
         Ok(())
     }

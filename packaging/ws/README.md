@@ -24,6 +24,17 @@ recorded in source-inventory.json. The source pack contains modified sources
 and the patch materials. The original upstream mixed archive is not part of
 the distributed pack.
 
+## Receive payloads
+
+With `TDIGI_PAYLOAD77=1`, the driver appends a space and 77 ASCII bits to
+each ordinary 64-column FT8 or FT4 row. They are the validated, unscrambled
+payload supplied to `unpack77`. AP passes 7 and 8 have no such payload and
+keep their original format. The file driver runs one decoder at a time.
+In this mode, hashed decodes use the payload as their duplicate key so two
+different hashes printed as `<...>` remain distinct. The FT8 filter also
+allows valid rover and TU contest exchanges. With the variable unset,
+the original output and filtering apply.
+
 ## Offline rebuild
 
 Install GCC/G++/gfortran, CMake 3.22+, Ninja, Python 3, Boost headers, FFTW

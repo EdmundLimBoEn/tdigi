@@ -5,6 +5,14 @@ use serde_json::{Value, json};
 use std::{fs, io::Cursor, path::Path, process::Command};
 
 fn replay(dir: &Path, mode: &str, decoder: &str, iq: &[u8]) -> Command {
+    let mut command = replay_fixture(dir, mode, decoder, iq);
+    if let Some(path) = std::env::var_os("TDIGI_JT9") {
+        command.arg("--jt9").arg(path);
+    }
+    command
+}
+
+fn replay_fixture(dir: &Path, mode: &str, decoder: &str, iq: &[u8]) -> Command {
     fs::write(dir.join("input.iq"), iq).unwrap();
     fs::write(
         dir.join("test.yaml"),
@@ -27,9 +35,6 @@ slices:
     command
         .current_dir(dir)
         .args(["m1", "replay", "--config", "test.yaml"]);
-    if let Some(path) = std::env::var_os("TDIGI_JT9") {
-        command.arg("--jt9").arg(path);
-    }
     command
 }
 
@@ -275,4 +280,50 @@ fi"#,
         assert!(!row.to_string().contains("YuMzodwMXfN"));
         assert!(row.get("dx").is_none());
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn station_and_dx_call_resolve_before_json_and_awards() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fixture = replay_fixture(dir.path(), "FT8", "jt9", &vec![0; 180_000 * 4]);
+    let config = dir.path().join("test.yaml");
+    let yaml = fs::read_to_string(&config).unwrap();
+    fs::write(
+        config,
+        format!("station: {{call: PA9XYZ, tz: UTC}}\n{yaml}"),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("test.adi"),
+        "<CALL:5>G4ABC<QSO_DATE:8>20261209<TIME_ON:4>1200<BAND:3>20m<MODE:3>FT8<QSL_RCVD:1>Y<EOR>",
+    )
+    .unwrap();
+
+    // WSJT-X ft8code "<PA9XYZ> <G4ABC> 580256 KP40HU".
+    let bits = "10000111101100101010110110010100110110001000000000101010111011110110111100101";
+    let decoder = dir.path().join("decoder");
+    test_script::write(
+        &decoder,
+        format!(
+            "#!/bin/sh\necho '120000 -12 -0.2 1200 ~  {:<37}    {bits}'\necho '<DecodeFinished> 0 1 0'\n",
+            "<...> <...> 580256 KP40HU"
+        ),
+    );
+    fixture
+        .env("XDG_CACHE_HOME", dir.path())
+        .arg("--jt9")
+        .arg(decoder);
+    let result = rows(fixture.args([
+        "--dx-call",
+        "g4abc",
+        "--dx-info",
+        "--awards-adif",
+        "test.adi",
+    ]));
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0]["message"], "<PA9XYZ> <G4ABC> 580256 KP40HU");
+    assert_eq!(result[0]["dx"]["call"], "G4ABC");
+    assert_eq!(result[0]["dx"]["dxcc"], "England");
+    assert_eq!(result[0]["award"], "confirmed");
 }
