@@ -73,11 +73,12 @@ export class Scope {
     this.receiverId = state.listen?.receiverId;
     this.rfEpoch = state.listen?.rfEpoch;
     this.viewRevision = state.scopeView?.revision;
+    this.radioScope = state.effective?.readback === "ic7760Scope";
     const center = displayPlan(state)?.centerHz;
     this.superseded = ["idle", "failed"].includes(state.phase) && state.sessionRevision !== (state.planRevision ?? state.configRevision);
     if (this.frame) this.keepGeometry(this.frame);
     const viewAhead = this.frame && (this.viewRevision ?? 0) > (this.frame.viewRevision ?? 0);
-    if (this.frame && (this.superseded || (center != null && center !== this.frame.centerHz)
+    if (this.frame && (this.superseded || (center != null && center !== (this.radioScope ? this.frame.dialHz : this.frame.centerHz))
         || (this.rfEpoch ?? 0) > (this.frame.rfEpoch ?? this.frame.epoch ?? 0))) {
       this.frame = null;
       this.geometry = null;
@@ -96,7 +97,7 @@ export class Scope {
     }
     this.center = center;
     this.slices = configuredSlices(state);
-    const plan = this.frame ?? displayPlan(state);
+    const plan = this.frame ?? (this.radioScope ? null : displayPlan(state));
     if (this.plan?.centerHz !== plan?.centerHz || this.plan?.rateHz !== plan?.rateHz ||
         this.plan?.dialHz !== plan?.dialHz || this.plan?.viewRevision !== plan?.viewRevision) {
       this.plan = plan;
@@ -107,12 +108,21 @@ export class Scope {
       this.schedule();
     }
   }
+  radioTune(clientX) {
+    // A newer row can arrive between paint and click without moving the axis.
+    if (!this.radioScope || !this.frame || !this.paintedView || this.renderEpoch !== this.mappingKey(this.frame)) return null;
+    const { left, width } = this.canvas.getBoundingClientRect();
+    const fraction = (clientX - left) / width;
+    if (!(fraction >= 0 && fraction <= 1)) return null;
+    return {sessionId: this.sessionId, viewRevision: this.frame.viewRevision,
+      hz: Math.round(this.paintedView.low + fraction * this.paintedView.span)};
+  }
   receive(frames) {
     for (const frame of Array.isArray(frames) ? frames : [frames]) {
       const epoch = frame.rfEpoch ?? frame.epoch;
       if (frame.sessionId !== this.sessionId) continue;
       this.processedSequence = Math.max(this.processedSequence ?? 0, frame.sequence);
-      if (this.superseded || (this.center != null && frame.centerHz !== this.center)
+      if (this.superseded || (this.center != null && (this.radioScope ? frame.dialHz : frame.centerHz) !== this.center)
           || (frame.receiverId != null && this.receiverId != null && frame.receiverId !== this.receiverId)
           || (this.rfEpoch ?? 0) > epoch
           || (this.viewRevision ?? 0) > (frame.viewRevision ?? 0)
@@ -232,7 +242,7 @@ export class Scope {
     let viewport = rfViewport(plan);
     const shown = this.preview;
     if (viewport && shown) viewport = {...viewport, low: shown.low, high: shown.low + shown.span, span: shown.span};
-    const key = JSON.stringify([viewport, this.sliceKey, width, this.frame?.viewRevision, this.frame?.rfEpoch ?? this.frame?.epoch, !!shown]);
+    const key = JSON.stringify([this.radioScope, viewport, this.sliceKey, width, this.frame?.viewRevision, this.frame?.rfEpoch ?? this.frame?.epoch, !!shown]);
     if (this.axisKey === key) return;
     this.axisKey = key;
     el("axis").replaceChildren();
@@ -257,6 +267,7 @@ export class Scope {
       for (const k of ["lowHz", "highHz", "binHz", "viewRevision", "rfEpoch"]) delete axis.dataset[k];
       el("scope-info").textContent = "Relative dBFS / FFT bin";
     }
+    if (this.radioScope) el("scope-info").textContent = "IC-7760 radio scope · no I/Q · MHz";
     const markers = el("markers"), bandmap = el("bandmap");
     markers.replaceChildren();
     bandmap.replaceChildren();
@@ -328,6 +339,7 @@ export class Scope {
   // estimator: a few signals cannot pull it up. Render a 40 dB span, starting
   // about 2 dB below the median, rather than mapping the whole -110..0 range.
   range(bins) {
+    if (this.radioScope) return {low: 0, high: 200};
     const sorted = Uint8Array.from(bins).sort();
     const low = Math.max(0, sorted[sorted.length >> 1] - 5);
     return { low, high: Math.min(255, low + 93) };
@@ -386,7 +398,7 @@ export class Scope {
     // Count source frames, not paints. A slow client may skip frames.
     const fullSpan = frameView.span === frame.rateHz;
     const seconds = Math.max(2048, Math.floor(frame.rateHz / 8)) / frame.rateHz;
-    this.rowTimes.unshift(fullSpan && frame.produced != null ? frame.produced * seconds : null);
+    this.rowTimes.unshift(!this.radioScope && fullSpan && frame.produced != null ? frame.produced * seconds : null);
     this.rowTimes.length = Math.min(this.rowTimes.length, Math.ceil(this.rows / step));
     this.totalDrawn++;
   }
@@ -404,7 +416,7 @@ export class Scope {
     if (range) {
       for (let i = 1; i <= 3; i++) {
         const value = range.high - i * (range.high - range.low) / 4;
-        labels.push(tick(Math.round(value * 110 / 255 - 110), i * 25));
+        labels.push(tick(this.radioScope ? value : Math.round(value * 110 / 255 - 110), i * 25));
       }
     }
     power.replaceChildren(...labels);
@@ -453,13 +465,13 @@ export class Scope {
     const bins = this.frame?.bins;
     if (!bins?.length) {
       this.renderRulers(null);
-      el("scope-status").textContent = "Waiting for contiguous IQ";
-      el("scale-floor").textContent = el("scale-ceiling").textContent = "— dBFS";
+      el("scope-status").textContent = this.radioScope ? "Waiting for radio scope" : "Waiting for contiguous IQ";
+      el("scale-floor").textContent = el("scale-ceiling").textContent = this.radioScope ? "—" : "— dBFS";
       return;
     }
     const range = this.range(bins);
     this.renderRulers(range);
-    const db = level => Math.round(level * 110 / 255 - 110) + " dBFS";
+    const db = level => this.radioScope ? String(level) : Math.round(level * 110 / 255 - 110) + " dBFS";
     el("scale-floor").textContent = db(range.low);
     el("scale-ceiling").textContent = db(range.high);
     const ctx = this.traceContext;
@@ -491,7 +503,7 @@ export class Scope {
     ctx.strokeStyle = "#8cbfff";
     tracePath();
     ctx.stroke();
-    el("scope-status").textContent = `${this.rows} drawn rows · ≤ 8 Hz`;
+    el("scope-status").textContent = this.radioScope ? "RX only · Click to tune VFO" : `${this.rows} drawn rows · ≤ 8 Hz`;
   }
   flatMutation() {
     // Smoke-only: use a detached real canvas and the production painter,

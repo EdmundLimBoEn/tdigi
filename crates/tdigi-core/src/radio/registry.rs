@@ -299,6 +299,7 @@ pub fn open_ic7760_channels(
         rate,
         freq_hz,
         secondary,
+        radio_scope,
         ..
     } = source
     else {
@@ -309,6 +310,9 @@ pub fn open_ic7760_channels(
         audio_channel,
         freq_hz,
     )];
+    if radio_scope && secondary.is_some() {
+        return Err("IC-7760 Dual Watch is unavailable here. Select Main or Sub.".into());
+    }
     if let Some(other) = secondary {
         mappings.push((
             crate::radio::interfaces::ReceiverId(other.receiver),
@@ -331,12 +335,21 @@ pub fn open_ic7760_channels(
     // Wait for any cancelled input startup before verifying the radio dial.
     let input = audio_input::PendingInput::reserve(audio_device, cancel)
         .map_err(audio_input::capture_error)?;
-    let radio = ic7760::open_audio_radio(port, baud, address, &mappings, cancel)?;
+    let radio = ic7760::open_audio_radio(port, baud, address, &mut mappings, radio_scope, cancel)?;
+    let radio = ic7760::SharedRadio::new(radio);
+    let mut scope = if radio_scope {
+        Some(ic7760::scope::AudioScope {
+            stream: ic7760::scope::ScopeStream::start(radio.clone(), &mappings[0].0)?,
+            display: Default::default(),
+            cancel: cancel.clone(),
+        })
+    } else {
+        None
+    };
     let channels = mappings.iter().map(|(_, channel, _)| *channel).collect();
     let audio = input
         .open(channels, None)
         .map_err(audio_input::capture_error)?;
-    let radio = ic7760::SharedRadio::new(radio);
     let mut result = Vec::with_capacity(mappings.len());
     for ((receiver, _, freq_hz), audio) in mappings.into_iter().zip(audio) {
         let started_utc = audio.started_utc();
@@ -350,7 +363,7 @@ pub fn open_ic7760_channels(
             crate::radio::CentreProvenance::Verified,
             true,
         )?;
-        let source = ic7760::RadioAudioSource::new(
+        let mut source = ic7760::RadioAudioSource::new(
             audio,
             radio.clone(),
             receiver.clone(),
@@ -366,6 +379,7 @@ pub fn open_ic7760_channels(
                 }
             },
         );
+        source.scope = scope.take();
         result.push((receiver, Box::new(source) as Box<dyn IqSource>));
     }
     Ok(result)
@@ -459,6 +473,7 @@ mod tests {
             rate: 48_000,
             freq_hz: 14_074_000,
             secondary: None,
+            radio_scope: false,
         };
         let cancel = Cancel::new();
         cancel.cancel();

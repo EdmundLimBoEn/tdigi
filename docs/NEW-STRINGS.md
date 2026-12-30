@@ -1,5 +1,18 @@
 # New or changed user-facing strings
 
+## IC-7760 radio scope
+
+| Context | English placeholder |
+| --- | --- |
+| Receiver settings | Waterfall · Off · USB audio only · Radio scope · USB audio · RX only |
+| Selection help | Radio display only, no I/Q. Decode from USB audio. Click the waterfall to tune the selected VFO. |
+| Source and status | Icom IC-7760 radio scope · USB audio · {port} / IC-7760 radio scope / IC-7760 · USB audio |
+| Waterfall | Radio scope · No I/Q · Click to tune VFO / Waiting for radio scope / RX only · Click to tune VFO |
+| Receiver details | Scope / Audio / IC-7760 radio scope · no I/Q · MHz / IC-7760 radio display · USB audio decoding · RX only |
+| Click rejected | Radio scope unavailable. / Scope changed. Click the current waterfall again. |
+| CI-V errors | Invalid IC-7760 scope {mode, span, edges, edge number, switch} / Could not confirm IC-7760 scope restoration: {error} |
+| CLI | Stream IC-7760 display rows over controller USB CI-V until Ctrl-C. / Controller USB CI-V serial device (virtual port A by default). / Emit one JSON object per sweep, with 689 raw display levels (0–200). |
+
 ## Session recording
 
 | Wording | Where it appears |

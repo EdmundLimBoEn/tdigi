@@ -65,6 +65,7 @@ fn ic7760_controller_address_is_rejected_before_probing_devices() {
         audio_device: "fixture".into(),
         audio_channel: 0,
         receiver: "main".into(),
+        radio_scope: false,
     };
     let Err(error) = controller.select_source(0, selection) else {
         panic!("accepted the controller's address")
@@ -310,6 +311,7 @@ fn ic7760_selection_keeps_only_working_frequencies_on_the_radio_dial() {
             rate: 48_000,
             freq_hz: dial,
             secondary: None,
+            radio_scope: false,
         };
         let initial = Config::new(
             source,

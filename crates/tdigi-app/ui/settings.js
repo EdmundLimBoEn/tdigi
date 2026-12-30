@@ -146,6 +146,11 @@ export class ReceiverSettings {
     el("gain-mode").onchange = () => this.refresh();
     el("scan").onclick = () => this.scan();
     el("device").onchange = () => { setValue("channel", 0); this.refresh(); };
+    el("ic7760-scope").onchange = () => {
+      const scope = el("ic7760-scope").value === "radio";
+      el("ic7760-keying").disabled = scope;
+      el("ic7760-scope-help").hidden = !scope;
+    };
     el("ic7760-audio").onchange = () => { setValue("ic7760-channel", 0); this.refresh(); };
     el("native-port").onfocus = el("ic7760-port").onfocus = async () => {
       const ports = await this.invoke("list_serial_ports");
@@ -307,9 +312,11 @@ export class ReceiverSettings {
     // Preserve edits across station-only polls, but never carry keying or audio
     // choices over to a different saved receiver.
     if (!input && !this.savedInput) return;
-    if (input && this.savedInput && ["port", "baud", "address", "ptt_method", "virtual_port", "receiver", "audio_device", "audio_channel"]
+    if (input && this.savedInput && ["port", "baud", "address", "ptt_method", "virtual_port", "receiver", "audio_device", "audio_channel", "radio_scope"]
       .every(key => this.savedInput[key] === input[key])) return;
     this.savedInput = input;
+    setValue("ic7760-scope", input?.radio_scope ? "radio" : "off");
+    el("ic7760-scope").onchange();
     const values = {
       port: input?.port, baud: input?.baud, address: input?.address?.toString(16).toUpperCase().padStart(2, "0"),
       keying: input?.ptt_method, receiver: input?.receiver, "virtual-port": input?.virtual_port, channel: input?.audio_channel,
@@ -637,6 +644,7 @@ export class ReceiverSettings {
         selection = { type, port: el("ic7760-port").value.trim(), virtualPort: el("ic7760-virtual-port").value,
           baud: number("ic7760-baud"), address: parseInt(el("ic7760-address").value, 16), pttMethod: el("ic7760-keying").value,
           audioDevice: el("ic7760-audio").value, audioChannel: number("ic7760-channel"), receiver: el("ic7760-receiver").value };
+        if (el("ic7760-scope").value === "radio") selection.radioScope = true;
       } else {
         selection = { type, id: el("device").value, channel: number("channel") };
       }

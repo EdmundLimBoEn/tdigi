@@ -35,6 +35,7 @@ mod lookup_awards;
 mod plan;
 mod receiver_status;
 mod replay_wav;
+mod scope;
 mod slice_status;
 mod spectrum;
 mod spectrum_summary;
@@ -57,6 +58,8 @@ mod radio;
 
 #[derive(Subcommand)]
 enum Command {
+    /// Stream IC-7760 display rows over controller USB CI-V until Ctrl-C.
+    Scope(scope::Args),
     /// Report the native SoapySDR runtime, plugins and receivers.
     #[cfg(feature = "soapy")]
     #[command(long_flag = "soapy-diagnostics")]
@@ -1189,6 +1192,7 @@ fn open_receiver(
 
 fn run(cli: Cli, console: &Console) -> Result<()> {
     let command = match cli.command {
+        Command::Scope(args) => return args.run(),
         Command::OpenhpsdrTx {
             settings,
             message,
