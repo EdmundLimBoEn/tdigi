@@ -1,3 +1,4 @@
+import { Spots } from "./spots.js";
 import { History } from "./history.js";
 import { KiwiSlices } from "./kiwi-slices.js";
 import { LOCATION_CONFLICT } from "./qrz.js";
@@ -34,12 +35,13 @@ const feed = new Feed(mode => {
   const focus = mode === "JS8Call" ? mode : mode.toUpperCase();
   void runCommand("select_band", { meters: band.meters, focus, expectedRevision: state.configRevision });
 }), scope = new Scope();
-new History(feed, scope);
+const history = new History(feed, scope, invoke);
 const kiwiSlices = new KiwiSlices(el("kiwi-slices"));
 const listener = new ListenControls(scope, invoke, () => state, render);
+const spots = new Spots(history, listener, invoke);
 const tx = new TransmitControls(invoke, el("tx-state"), el("tx-watchdog"), [el("tx-stop"), el("tx-stop-dialog")]);
 el("tx-arm").onclick = async () => {
-  if (!state) return;
+  if (!state || scope.radioScope) return;
   const mode = state.sessionRequested?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode)
     && (state.sessionRequested.source !== "openhpsdr" || slice.offsetHz === 0))?.mode;
   if (mode) await tx.arm(state.configRevision, state.sessionId, mode, () => window.confirm(TX_TEXT.licenceConfirmation));
@@ -148,6 +150,12 @@ document.addEventListener("keydown", event => {
   event.preventDefault();
   if (!event.repeat && !document.querySelector("dialog[open]")) el("settings").click();
 });
+el("spot-settings").onclick = async () => {
+  await drawer.open();
+  drawer.preferences.tab("general");
+  el("cluster-title").scrollIntoView({block:"center"});
+  el("cluster-enabled").focus();
+};
 el("source-picker-shortcut").onclick = () => {
   void drawer.open();
   drawer.preferences.tab("receiver");
@@ -277,6 +285,11 @@ function render(snapshot) {
   kiwiSlices.update(state);
   document.querySelector("section.scope").hidden = !el("kiwi-slices").hidden;
   scope.update(state);
+  el("tx-arm").hidden = scope.radioScope;
+  el("radio-scope-label").hidden = !scope.radioScope;
+  for (const id of ["zoom-in", "zoom-out", "scope-full"]) el(id).hidden = scope.radioScope;
+  text("metrics-kind", scope.radioScope ? "Scope" : "IQ");
+  text("capture-kind", scope.radioScope ? "Audio" : "IQ");
   listener.update(state);
   feed.render(records, state);
   text("phase", state.phase);
@@ -284,11 +297,12 @@ function render(snapshot) {
   const effective = ["idle", "failed"].includes(state.phase) ? null : state.effective;
   const selectedPlan = sessionPlan(state);
   const plan = displayPlan(state);
-  text("dial", plan ? mhz(plan.dialHz) : "—");
+  const hasFrequency = plan && (plan.source !== "ic7760-iq" || state.phase === "running");
+  text("dial", hasFrequency ? mhz(plan.dialHz) : "—");
   const preferences = drawer.preferences.snapshot;
   const bandPlan = preferences?.settings.receive_plan;
   const showingSavedDial = !effective || effective.dialHz === requested?.dialHz;
-  const selectedBand = showingSavedDial && bandPlan?.kind === "band" && preferences.revision === state.configRevision &&
+  const selectedBand = !hasFrequency ? null : showingSavedDial && bandPlan?.kind === "band" && preferences.revision === state.configRevision &&
       (!state.sessionId || state.sessionRevision === (state.planRevision ?? state.configRevision) || state.phase === "idle")
     ? bands.find(band=>band.meters===bandPlan.meters) : bandFor(bands, plan?.dialHz);
   if (!state.retuning && !commandPending) inFlightBand = null;
@@ -304,21 +318,21 @@ function render(snapshot) {
   const txMode = radio?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode) && slice.offsetHz === 0)?.mode;
   el("openhpsdr-send").hidden = state.phase !== "running" || radio?.source !== "openhpsdr" || !txMode;
   if (txMode) text("openhpsdr-submit", "Send " + txMode + " once");
-  text("center", plan ? mhz(plan.centerHz) : "—");
+  text("center", hasFrequency ? mhz(plan.centerHz) : "—");
   text("rate", plan ? formatRate(plan.rateHz) : "—");
   const gain = formatGain(selectedPlan?.gain);
   text("gain", effective?.gainDb == null ? gain : (selectedPlan?.gain === "auto" ? "Auto · " : "") + effective.gainDb + " dB");
-  const sourceNames = { openhpsdr: "OpenHPSDR", usbIq: "Stereo IQ", usbAudio: "USB audio", file: "File replay", rtlTcp: "rtl_tcp", soapy: "SoapySDR", webSdr: "KiwiSDR / Web-888", ic7760: "Icom IC-7760" };
+  const sourceNames = { openhpsdr: "OpenHPSDR", usbIq: "Stereo IQ", usbAudio: "USB audio", file: "File replay", rtlTcp: "rtl_tcp", soapy: "SoapySDR", webSdr: "KiwiSDR / Web-888", ic7760: "Icom IC-7760", "ic7760-iq": "IC-7760 Main I/Q" };
   const sourceName = plan => plan?.source === "driver" ? plan.label : sourceNames[plan?.source];
-  const label = selectedPlan ? sourceName(selectedPlan) + (["driver", "openhpsdr"].includes(selectedPlan.source) ? "" : " · " + selectedPlan.label) : "Choose a source in Settings.";
+  const label = selectedPlan ? sourceName(selectedPlan) + (["driver", "openhpsdr", "ic7760-iq"].includes(selectedPlan.source) ? "" : " · " + selectedPlan.label) : "Choose a source in Settings.";
   const next = state.phase !== "idle" && state.sessionId && requested && state.sessionRevision !== (state.planRevision ?? state.configRevision)
     ? " · Next: " + sourceName(requested) + " · " + mhz(requested.dialHz) : "";
   const shortDevice = selectedPlan?.label.split(" — ")[0].split(" · RX")[0];
-  text("source", selectedPlan ? (selectedPlan.source === "soapy" ? shortDevice : sourceName(selectedPlan)) : label);
+  text("source", scope.radioScope ? "IC-7760 radio scope" : selectedPlan ? (selectedPlan.source === "soapy" ? shortDevice : sourceName(selectedPlan)) : label);
   el("source").title = label + next;
   const receiver = selectedPlan?.source === "soapy" ? shortDevice : plan && sourceName(plan);
-  const status = [receiver ?? "No source", plan ? formatRate(plan.rateHz) : "— S/s",
-    plan ? "Center " + mhz(plan.centerHz) : "Center —", el("gain").textContent];
+  const status = [scope.radioScope ? "IC-7760 · USB audio" : receiver ?? "No source", plan ? formatRate(plan.rateHz) : "— S/s",
+    hasFrequency ? "Center " + mhz(plan.centerHz) : "Center —", el("gain").textContent];
   if (state.decodingPaused && state.phase === "running") status.push("Requested settings");
   const failed = Object.entries(state.counters?.slotsFailedBySlice ?? {}).filter(([, count]) => count > 0);
   if (failed.length) status.unshift("Failed slots: " + formatSliceCounts(failed));
@@ -326,7 +340,11 @@ function render(snapshot) {
   el("receiver-status").title = el("receiver-status").textContent;
   const isLive = plan && plan.source !== "file" && plan.live !== false;
   el("tci-tx").hidden = !effective?.tciTransmit || state.phase !== "running";
-  if (effective?.readback === "tci") {
+  if (scope.radioScope) {
+    text("config-label", "IC-7760 radio display · USB audio decoding · RX only");
+  } else if (plan?.source === "ic7760-iq") {
+    text("config-label", "Tune Main on the IC-7760. Receive only.");
+  } else if (effective?.readback === "tci") {
     text("config-label", "Following TCI receiver");
   } else if (effective?.readback === "flrig") {
     text("config-label", "Following flrig dial and mode");
@@ -633,6 +651,7 @@ async function observeBandSwitch() {
 }
 
 function heartbeat(payload) {
+  void spots.refresh();
   el("heartbeat").dataset.sequence = String(payload.sequence);
   el("heartbeat").classList.add("connected");
   el("heartbeat").title = "Backend · #" + payload.sequence;
@@ -661,6 +680,12 @@ async function runCommand(command, args) {
   catch (error) { showError(error); }
   finally { commandPending = false; updateControls(); void flushBand(); }
 }
+
+scope.canvas.onclick = event => {
+  if (state?.phase !== "running" || event.button !== 0) return;
+  const request = scope.radioTune(event.clientX);
+  if (request) void runCommand("tune_radio_scope", request);
+};
 
 el("start").onclick = () => runCommand("start", {
   expectedRevision: state.configRevision, fallback: state.requested?.decoderFallback ?? null

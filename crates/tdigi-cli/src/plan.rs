@@ -57,11 +57,14 @@ fn receiver(
     // With CAT the configured center is only a placeholder for validation.
     use tdigi_core::radio::registry::usb_audio;
     let tracked = match &config.source {
+        Source::Driver { driver, .. } if driver == "ic7760-iq" => Some("ic7760-main"),
         Source::Driver { driver, .. } if driver == "tci" => Some("tci"),
         source if usb_audio::native_model(source).is_some() => Some("native"),
         source => usb_audio::cat_name(source),
     };
-    if let Some(cat) = tracked {
+    if tracked == Some("ic7760-main") {
+        writeln!(out, "rate={rate} Hz center=ic7760-main")?;
+    } else if let Some(cat) = tracked {
         writeln!(out, "rate={rate} Hz center={cat} sideband={cat}")?;
     } else if matches!(config.source, Source::WebSdr { .. } | Source::Soapy { .. }) {
         writeln!(out, "planned_rate={rate} Hz center={center} Hz")?;

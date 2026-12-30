@@ -19,9 +19,26 @@ pub struct AudioDecodeSource {
     live: bool,
     clock_limit: u64,
     next_index: u64,
+    origin: u64,
 }
 
 impl AudioDecodeSource {
+    #[cfg(feature = "audio-input")]
+    pub(super) fn follow_verified_dial(&mut self, hz: i64) -> crate::radio::RetuneOutcome {
+        let discarded_samples = self.audio.discard_pending();
+        self.next_index += discarded_samples;
+        self.info.start_utc += time::Duration::seconds_f64(
+            (self.next_index - self.origin) as f64 / f64::from(self.info.rate_hz),
+        );
+        self.origin = self.next_index;
+        self.info.rf_center_hz = hz;
+        crate::radio::RetuneOutcome {
+            info: self.info,
+            provenance: CentreProvenance::Verified,
+            discarded_samples,
+        }
+    }
+
     pub fn new(
         audio: Box<dyn AudioSource>,
         dial_hz: i64,
@@ -51,6 +68,7 @@ impl AudioDecodeSource {
             provenance,
             live,
             next_index: 0,
+            origin: 0,
         })
     }
 }
@@ -101,7 +119,7 @@ impl IqSource for AudioDecodeSource {
             return Err(REPLAY_CLOCK_ERROR.into());
         }
         Ok(Some(IqBlock {
-            first_index: block.first_index,
+            first_index: block.first_index - self.origin,
             samples: block
                 .samples
                 .into_iter()

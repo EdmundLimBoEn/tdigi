@@ -1,5 +1,48 @@
 # New or changed user-facing strings
 
+## IC-7760 radio scope
+
+| Context | English placeholder |
+| --- | --- |
+| Receiver settings | Waterfall · Off · USB audio only · Radio scope · USB audio · RX only |
+| Selection help | Radio display only, no I/Q. Decode from USB audio. Click the waterfall to tune the selected VFO. |
+| Source and status | Icom IC-7760 radio scope · USB audio · {port} / IC-7760 radio scope / IC-7760 · USB audio |
+| Waterfall | Radio scope · No I/Q · Click to tune VFO / Waiting for radio scope / RX only · Click to tune VFO |
+| Receiver details | Scope / Audio / IC-7760 radio scope · no I/Q · MHz / IC-7760 radio display · USB audio decoding · RX only |
+| Click rejected | Radio scope unavailable. / Scope changed. Click the current waterfall again. |
+| CI-V errors | Invalid IC-7760 scope {mode, span, edges, edge number, switch} / Could not confirm IC-7760 scope restoration: {error} |
+| CLI | Stream IC-7760 display rows over controller USB CI-V until Ctrl-C. / Controller USB CI-V serial device (virtual port A by default). / Emit one JSON object per sweep, with 689 raw display levels (0–200). |
+
+## IC-7760 RF deck I/Q
+
+| Wording | Where it appears |
+| --- | --- |
+| Icom IC-7760 · Main I/Q (USB 3) | Source picker |
+| RF deck USB 3 · Receive only | Connection instructions |
+| Connect the rear USB 3 port and tune Main on the radio. The waterfall follows Main at 1.92 MS/s with about 1.66 MHz of usable bandwidth. | Source picker help |
+| IC-7760 Main I/Q | Receiver status |
+| Main VFO | RF center before connecting |
+| Tune Main on the IC-7760. Receive only. | Radio status |
+| Tune Main on the IC-7760 and select a slice offset. | Band preset error |
+| IC-7760 I/Q capture lost. Check USB and restart receive. | Capture error |
+
+## DX cluster
+
+| Where | English placeholder |
+| --- | --- |
+| General settings | DX cluster · Connect using My Call · Node · SARTS (Singapore) · Custom · Host and port · localhost:7300 · Load the last 30 spots on connect |
+| Disclosure | Read-only. Your call sign is sent to the node over unencrypted telnet. |
+| Validation | Enter My Call above to see spots. · Enter a valid My Call in General settings to use the DX cluster. · Enter the cluster host and port, for example localhost:7300. |
+| Activity | Spots · DX cluster spots · UTC · SGT · Freq (kHz) · DX call · Band · Mode · DXCC · Award · Spotter · Comment |
+| Filters | Spot band · All bands · Spot mode · All modes · Needed only · Cluster settings |
+| Empty states | Turn on the DX cluster in General settings to see spots. · Waiting for spots… · No spots match these filters. |
+| Awards and marker details | Needed · New band · New mode · Worked · Unknown · Unknown DXCC · via {spotter} · {call} +{count} |
+| Listen | Start receive to tune Listen. · Outside the current receive span. |
+| Status | DX cluster off · DX cluster connecting · DX cluster connected · DX cluster reconnecting · DX cluster unavailable |
+| Connection details | No cluster address found · Cluster login timed out · Cluster disconnected · DX cluster disconnected ({reason}). Retrying… |
+| CLI | Stream read-only DX cluster spots using the desktop station profile · Override the saved cluster (default SARTS, Singapore) · Override My Call for this connection · Write one JSON object per spot, including DXCC award status · Show only this ADIF band, e.g. 20m · Show only new entities, bands or modes |
+| CLI errors | Cannot locate desktop settings · Cannot locate desktop awards · Use an ADIF band such as 20m |
+
 ## Session recording
 
 | Wording | Where it appears |
@@ -1018,7 +1061,7 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | `qrz.save_key` | Save key |
 | `qrz.service_error` | QRZ service error. Try again later. |
 | `qrz.status_label` | Status |
-| `qrz.subscription_required` | A QRZ subscription with Logbook API access is required. |
+| `qrz.subscription_required` | QRZ may require a paid subscription for API access. |
 | `qrz.sync` | Sync logbook |
 | `qrz.unavailable` | QRZ unavailable. Try again later. |
 | `qrz.vuccGridNeeded` | New grid |
@@ -1476,3 +1519,31 @@ The command reuses the standard argument parser for missing or invalid values, t
 | `desktop.signal_details` | Freq (Hz) · Grid · Distance · Bearing | Station details. Frequency here is absolute. |
 | `desktop.history` | Heard in this session | Earlier messages for this sender, across modes. |
 | `desktop.history_item` | {time} {mode} {signal} dB | Select a retained decode. A dash means the decoder supplied no SNR. |
+
+## Completed QSO uploads
+
+| Key | English |
+| --- | --- |
+| `qrz.upload_completed` | Upload completed QSOs to QRZ Logbook |
+| `qrz.upload_help` | Queued uploads resume when enabled. Save your key separately. If the keychain is unavailable on Linux or macOS, TDIGI saves it in a private config file. |
+| `qrz.key_placeholder` | QRZ API key · paid access may be required |
+| `qrz.test_key` | Test key |
+| `qrz.book_status` | {owner} · {count} QSOs |
+| `qrz.file_key` | Key saved in private config file |
+| `qrz.queued` | queued |
+| `qrz.uploaded` | uploaded |
+| `qrz.failed` | failed · {reason} |
+| `qrz.history_unavailable` | QRZ history unavailable. |
+| `qrz.upload` | Upload to QRZ |
+| `qrz.station_required` | Set a station callsign and a valid band for QRZ. |
+| `contact.open` | Log completed QSO… |
+| `contact.title` | Log completed QSO |
+| `contact.confirm` | Confirm you worked this station. Check the UTC times and transmit frequency before logging. |
+| `contact.start` | Start (UTC) |
+| `contact.end` | End (UTC) |
+| `contact.frequency` | Transmit frequency (Hz) |
+| `contact.dx_grid` | DX grid |
+| `contact.sent` | Report sent |
+| `contact.received` | Report received |
+| `contact.log` | Log QSO |
+| `contact.error` | Could not log contact. |

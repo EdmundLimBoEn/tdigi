@@ -67,3 +67,28 @@ test("uncertain key or cache updates hide a stale sync time until status is refr
     delete globalThis.document;
   }
 });
+
+test("Test key checks an unsaved key or the saved key without changing the last sync", async t => {
+  const nodes = new Map();
+  const element = id => {
+    if (!nodes.has(id)) nodes.set(id, {value:"", addEventListener() {}});
+    return nodes.get(id);
+  };
+  globalThis.document = {getElementById:element};
+  t.after(() => { delete globalThis.document; });
+  const calls = [];
+  new QrzSettings(async (command, args) => {
+    calls.push([command,args]);
+    return "K1ABC · 42 QSOs";
+  });
+  element("qrz-last-sync").textContent = "yesterday";
+  for (const key of ["fixture-key", ""]) {
+    element("qrz-key").value = key;
+    element("qrz-test").onclick();
+    assert.equal(element("qrz-test").disabled,true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(element("qrz-status").textContent,"K1ABC · 42 QSOs");
+    assert.equal(element("qrz-last-sync").textContent,"yesterday");
+  }
+  assert.deepEqual(calls,[["test_qrz_key",{key:"fixture-key"}],["test_qrz_key",{key:null}]]);
+});

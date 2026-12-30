@@ -288,3 +288,41 @@ label[for=websdr-opt-in] { display:flex;align-items:center;gap:8px; }
   #bands button { padding-inline: 5px; }
   .toolbar:has(#record[aria-pressed="true"]) #start { display: none; }
 }
+
+#qrz-key { margin-bottom: 10px; }
+#contact-form .fields { margin-bottom: 16px; }
+#contact-error { overflow-wrap: anywhere; }
+#inspector .qrz-contacts p { overflow-wrap: anywhere; font-size: 12px; margin-bottom: 6px; }
+
+#spot-filters { display:flex;align-items:center;gap:10px;white-space:nowrap; }
+#spot-filters label { display:flex;align-items:center;gap:3px; }
+#cluster-status { color:var(--dim); }
+#spots table { min-width:885px; }
+#spots th:nth-child(1) { width:68px; }
+#spots th:nth-child(2) { width:58px; }
+#spots th:nth-child(3) { width:100px; }
+#spots :is(th,td):nth-child(3) { text-align:right;padding-right:13px; }
+#spots th:nth-child(4),#spots th:nth-child(9) { width:102px; }
+#spots th:nth-child(5) { width:56px; }
+#spots th:nth-child(6) { width:65px; }
+#spots th:nth-child(7) { width:14%; }
+#spots th:nth-child(8) { width:88px; }
+#spots td { overflow:hidden;white-space:nowrap;text-overflow:ellipsis; }
+#spots td:is(:nth-child(7),:nth-child(8),:last-child) { font:13px -apple-system,BlinkMacSystemFont,"SF Pro Text","Liberation Sans",sans-serif; }
+[data-credit=needed] { --credit:var(--focus); }
+[data-credit=new_band] { --credit:var(--dxfg); }
+[data-credit=new_mode] { --credit:var(--dim); }
+[data-credit=worked],[data-credit=unknown] { --credit:var(--mute); }
+#spots td:is(:nth-child(4),:nth-child(8)) { color:var(--credit);font-weight:600; }
+#spots tr:focus-visible { outline:1px solid var(--focus);outline-offset:-1px; }
+#spot-markers { position:absolute;inset:0;pointer-events:none; }
+#spot-markers button { position:absolute;pointer-events:auto;transform:translateX(calc(-1 * var(--stem)));max-width:94px;overflow:visible;background:var(--bg);border-radius:2px;border:0;border-bottom:1px solid var(--credit);padding:2px 5px;color:var(--credit);font:12px var(--mono); }
+#spot-markers button::after { content:"";position:absolute;left:var(--stem);top:100%;height:8px;border-left:1px solid currentColor; }
+#spot-markers button.tick { transform:translateX(-50%);padding:0;width:5px;height:8px;background:var(--credit);font-size:0;--stem:2px !important; }
+#spot-markers button:is(:hover,:focus-visible) { background:var(--dxbg);color:var(--text);z-index:2; }
+#inspector p { overflow-wrap:anywhere; }
+@media (max-width:1199px) {
+  #spot-filters { gap:4px; }
+  #spot-filters select { padding-inline:4px; }
+  #spots table { min-width:800px; }
+}

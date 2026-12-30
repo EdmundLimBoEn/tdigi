@@ -57,20 +57,28 @@ pub fn for_call(
     grid: Option<&str>,
     own_grid: &str,
 ) -> Option<DxInfo> {
-    let entity = countries.lookup(call)?;
+    Some(for_entity(countries.lookup(call)?, call, grid, own_grid))
+}
+
+pub(crate) fn for_entity(
+    entity: crate::dxcc::Entity,
+    call: &str,
+    grid: Option<&str>,
+    own_grid: &str,
+) -> DxInfo {
     let own = grid_position(own_grid);
     let destination = grid.and_then(grid_position);
     let approximate = destination.is_none();
     let destination = destination.or(Some((entity.latitude, entity.longitude)));
     let metrics = own.zip(destination).map(|(a, b)| path_metrics(a, b));
-    Some(DxInfo {
+    DxInfo {
         call: call.to_ascii_uppercase(),
         entity: entity.name,
         prefix: entity.prefix,
         distance_km: metrics.map(|m| m.0),
         bearing_deg: metrics.and_then(|m| m.1),
         approximate,
-    })
+    }
 }
 
 #[cfg(test)]

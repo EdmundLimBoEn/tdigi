@@ -45,7 +45,22 @@ struct Alias {
     continent: Option<&'static str>,
 }
 
+#[derive(serde::Deserialize, Serialize)]
+pub struct CountryFiles {
+    pub dat: String,
+    pub csv: String,
+}
+
 impl CountryFile {
+    /// Prefer the desktop's imported Big CTY snapshot when both files are valid.
+    pub fn saved_or_bundled(path: &Path) -> Self {
+        crate::regular_file::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<CountryFiles>(&bytes).ok())
+            .and_then(|files| Self::parse_big_cty(&files.dat, &files.csv).ok())
+            .unwrap_or_else(Self::bundled)
+    }
+
     pub fn bundled() -> Self {
         let mut result = Self::parse(BUNDLED_CTY).expect("bundled CTY data is valid");
         let codes: HashMap<_, _> = BUNDLED_CODES

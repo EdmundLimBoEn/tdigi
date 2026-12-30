@@ -67,9 +67,19 @@ yet been verified on the IC-7760. Use a dummy load for transmit tests.
 
 The separate RF-deck I/Q port supplies one selected Main **or** Sub stream,
 not both. Icom specifies 1.92 MS/s complex, signed 16-bit little-endian I/Q,
-and 1.66 MHz signal bandwidth. D3XX is proprietary; its exact redistribution
-and combined-work terms remain **UNVERIFIED**. Do not bundle it. The runtime
-I/Q input is not yet implemented or hardware verified.
+and 1.66 MHz signal bandwidth. Hardware status is **UNVERIFIED**.
+[Setup and driver notes](IC-7760.md#rf-deck-usb-3-probe-hardware-unverified).
+
+- [ ] Connect just the rear USB 3 I/Q cable. Close HDSDR. Record OS, firmware,
+  driver version, probe output and USB IDs. On Windows select MAIN in the
+  Icom plugin before closing HDSDR.
+- [ ] Run `tdigi probe ic7760-iq`. Check for about 7.68 MB/s, nonzero RMS,
+  no TX indication and a clean stop. Repeat with Ctrl+C and reopen.
+- [ ] Select **Icom IC-7760 · Main I/Q (USB 3)**. Confirm the centre matches
+  Main and that a known signal is on the correct side of the waterfall.
+  Move the dial and compare decodes on a fresh slot.
+- [ ] Unplug during receive. Check that capture stops, then reconnect and
+  start again. Verify that prior settings are intact and I/Q stops on exit.
 
 - [Icom CI-V reference](https://www.icomeurope.com/wp-content/uploads/2025/01/IC-7760_ENG_CI-V_0.pdf)
 - [Icom I/Q reference](https://www.icomeurope.com/wp-content/uploads/2025/01/IC-7760_ENG_I_Q_Supp_0.pdf)

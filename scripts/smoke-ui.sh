@@ -154,8 +154,8 @@ def assert_layout(data, expected_slices, expected_band):
     assert len(layout["gridColumns"].split()) == 2, layout
     assert [b["name"] for b in layout["bands"]] == ["160 m", "80 m", "60 m", "40 m", "30 m", "20 m", "17 m", "15 m", "12 m", "10 m"], layout
     plan = data["state"]["sessionRequested"]
+    assert {s["name"] for s in plan["slices"]} == set(expected_slices), plan
     assert {m["name"] for m in layout["markers"]} == set(expected_slices), layout
-    assert {name for p in layout["panels"] for name in p["slices"].split(",") if name} == set(expected_slices), layout
     assert [b["name"] for b in layout["bands"] if b["selected"]] == [expected_band], layout
     for marker in layout["markers"]:
         configured = next(s for s in plan["slices"] if s["name"] == marker["name"])
@@ -174,14 +174,15 @@ def assert_layout(data, expected_slices, expected_band):
             assert row["cq"] == row["message"].startswith("CQ "), row
             assert row["dtFits"], row
         assert (panel["active"] == "true") == (data["phase"] == "running" and any(data["state"]["sliceStates"].get(s, {}).get("phase") == "capturing" for s in panel["slices"].split(","))), panel
-        if not panel["slices"]:
-            assert panel["meta"] == "Inactive" and not panel["rows"], panel
+        expected = [s["name"] for s in plan["slices"] if s["mode"] == panel["mode"]]
+        assert panel["slices"] == ",".join(expected), panel
+        if not expected:
+            assert panel["meta"] == "Not in this band plan" and not panel["rows"], panel
     assert "UTC" in layout["status"] and "SGT" in layout["status"] and "Center" in layout["status"], layout
     controls = layout["txControls"]
     ids = [control.split('id="', 1)[1].split('"', 1)[0] if 'id="' in control else control for control in controls]
-    required = {"tx-arm", "tx-stop", "tx-stop-dialog"}
-    allowed = required | {"tx-send", "ic705-output", "ic705-enable"}
-    assert required <= set(ids) and set(ids) <= allowed and len(ids) == len(set(ids)), controls
+    expected_controls = {"tx-arm", "tx-stop", "tx-stop-dialog", "tx-send", "ic705-output", "ic705-enable", "g90-method", "contact-frequency"}
+    assert Counter(ids) == Counter(expected_controls), controls
 
 idle = run(None, "idle.json")
 assert idle["phase"] == "idle" and not idle["rows"], idle
@@ -247,8 +248,16 @@ assert "Next: rtl_tcp · 7.074.000" in reg["source"], reg["source"]
 assert data["state"]["requested"]["dialHz"] == 7074000
 assert data["state"]["requested"]["centerHz"] == 7010000
 assert data["state"]["requested"]["rateHz"] == 2048000
-expected_next = {"FT8": 7074000, "FT4": 7047500, "CW": 7029300}
-assert {s["mode"]: s["dialHz"] for s in data["state"]["requested"]["slices"]} == expected_next
+requested = data["state"]["requested"]
+expected_next = {"FT8": 7074000, "FT4": 7047500, "CW": 7029300,
+                 "RTTY": 7045000, "PSK31": 7070000, "Olivia": 7072000}
+if os.environ.get("TDIGI_JS8_TEXT") or (shutil.which("js8") and shutil.which("tdigi-js8-text")):
+    expected_next["JS8Call"] = 7078000
+    assert not requested["plannedSlices"], requested
+else:
+    js8, = requested["plannedSlices"]
+    assert (js8["mode"], js8["dialHz"], js8["inactiveReason"]) == ("JS8Call", 7078000, "missingJs8Helpers"), js8
+assert sorted((s["mode"], s["dialHz"]) for s in requested["slices"]) == sorted(expected_next.items()), requested
 assert data["state"]["sessionRequested"]["dialHz"] == 14074000
 before, resized, after = (reg[key] for key in ("before", "resized", "after"))
 assert before["rows"] == resized["rows"] == after["rows"] > 0

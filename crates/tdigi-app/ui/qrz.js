@@ -30,6 +30,11 @@ export class QrzSettings {
       input.value = "";
       this.showError(invalidKey);
     });
+    el("qrz-test").onclick = () => {
+      const key = input.value || null;
+      if (key && !validKey(key)) return this.showError(invalidKey);
+      void this.run(() => this.invoke("test_qrz_key", { key }));
+    };
     el("qrz-save").onclick = () => {
       const key = input.value;
       input.value = "";
@@ -48,7 +53,8 @@ export class QrzSettings {
     el("qrz-error").hidden = true;
     try {
       const status = await action();
-      this.show(status);
+      if (typeof status === "string") el("qrz-status").textContent = status;
+      else this.show(status);
     } catch (error) {
       // A key change can clear the cached contacts before a later write fails.
       if (uncertainSync.has(error)) el("qrz-last-sync").textContent = "—";
@@ -66,11 +72,11 @@ export class QrzSettings {
   }
 
   controls() {
-    for (const id of ["qrz-key", "qrz-save", "qrz-delete", "qrz-sync"]) el(id).disabled = this.busy;
+    for (const id of ["qrz-key", "qrz-test", "qrz-save", "qrz-delete", "qrz-sync"]) el(id).disabled = this.busy;
   }
 
   show(status) {
-    el("qrz-status").textContent = status.hasKey ? "Key saved" : "No key saved. Enter a QRZ API key.";
+    el("qrz-status").textContent = status.fileKey ? "Key saved in private config file" : status.hasKey ? "Key saved" : "No key saved. Enter a QRZ API key.";
     el("qrz-last-sync").textContent = status.lastSync ?? "—";
   }
 

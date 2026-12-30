@@ -4,6 +4,10 @@ use std::{
     time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
+mod outbox;
+pub use outbox::*;
+mod credentials;
+pub use credentials::*;
 
 const PAGE_SIZE: usize = 250;
 const MAX_RESPONSE: u64 = 8 * 1024 * 1024;
@@ -52,7 +56,7 @@ pub fn validate_key(key: &str) -> Result<(), Error> {
     Ok(())
 }
 
-pub fn save_key(key: &str) -> Result<(), Error> {
+fn native_save_key(key: &str) -> Result<(), Error> {
     validate_key(key)?;
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     {
@@ -64,7 +68,7 @@ pub fn save_key(key: &str) -> Result<(), Error> {
     }
 }
 
-pub fn load_key() -> Result<Option<Zeroizing<String>>, Error> {
+fn native_load_key() -> Result<Option<Zeroizing<String>>, Error> {
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     {
         match key_entry()?.get_password() {
@@ -79,7 +83,7 @@ pub fn load_key() -> Result<Option<Zeroizing<String>>, Error> {
     }
 }
 
-pub fn delete_key() -> Result<(), Error> {
+fn native_delete_key() -> Result<(), Error> {
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     {
         match key_entry()?.delete_credential() {
@@ -90,6 +94,17 @@ pub fn delete_key() -> Result<(), Error> {
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         Err(Error::Keychain)
+    }
+}
+
+pub fn message(error: Error) -> &'static str {
+    match error {
+        Error::Network => "QRZ connection failed. Check your network.",
+        Error::Authentication => "QRZ denied access. Check your API key.",
+        Error::Service => "QRZ service error. Try again later.",
+        Error::Malformed => INVALID_RESPONSE,
+        Error::Keychain => "Keychain unavailable. Unlock it and try again.",
+        Error::InvalidKey => "Invalid QRZ key. Check the key and try again.",
     }
 }
 
@@ -122,7 +137,7 @@ impl Client {
         self.last_request = Some(Instant::now());
         let mut form = vec![("KEY", key), ("ACTION", action)];
         if let Some(option) = option {
-            form.push(("OPTION", option));
+            form.push((if action == "INSERT" { "ADIF" } else { "OPTION" }, option));
         }
         let response = self
             .http
@@ -141,7 +156,66 @@ impl Client {
         if body.len() as u64 > MAX_RESPONSE {
             return Err(Error::Malformed);
         }
-        parse_response(action, &body)
+        let mut fields = parse_response(action, &body)?;
+        if let Some(reason) = fields.get_mut("REASON") {
+            reason.retain(|c| !c.is_control());
+            if reason.contains(key) {
+                *reason = message(Error::Service).into();
+            }
+        }
+        Ok(fields)
+    }
+
+    pub fn status(&mut self, key: &str) -> Result<String, String> {
+        validate_key(key).map_err(message)?;
+        let mut fields = self.request(key, "STATUS", None).map_err(message)?;
+        if let Some(data) = fields.remove("DATA") {
+            fields.extend(url::form_urlencoded::parse(data.as_bytes()).into_owned());
+        }
+        let find = |names: &[&str]| {
+            names.iter().find_map(|name| {
+                fields
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .map(|(_, v)| v)
+            })
+        };
+        let owner = find(&[
+            "OWNER",
+            "BOOKOWNER",
+            "BOOK_OWNER",
+            "CALLSIGN",
+            "CALL",
+            "BOOKCALL",
+            "USERNAME",
+        ])
+        .filter(|s| !s.is_empty() && !s.contains(key))
+        .ok_or_else(|| message(Error::Malformed))?;
+        let count = find(&[
+            "QSO_COUNT",
+            "QSOS",
+            "TOTAL_QSOS",
+            "QSOCOUNT",
+            "TOTAL",
+            "COUNT",
+            "QSO",
+        ])
+        .and_then(|v| v.parse::<u64>().ok())
+        .ok_or_else(|| message(Error::Malformed))?;
+        Ok(format!("{owner} · {count} QSOs"))
+    }
+
+    fn insert(&mut self, key: &str, adif: &str) -> Result<(), String> {
+        validate_key(key).map_err(message)?;
+        let fields = self.request(key, "INSERT", Some(adif)).map_err(message)?;
+        let reason = fields.get("REASON").map(|s| s.trim()).unwrap_or_default();
+        match fields["RESULT"].as_str() {
+            "OK" | "REPLACE" => Ok(()),
+            "FAIL" if reason.to_ascii_lowercase().contains("duplicate") => Ok(()),
+            "AUTH" => Err(message(Error::Authentication).into()),
+            _ if !reason.is_empty() => Err(reason.chars().take(200).collect()),
+            _ => Err(message(Error::Service).into()),
+        }
     }
 
     pub fn fetch(&mut self, key: &str) -> Result<Vec<Record>, Error> {
@@ -246,7 +320,7 @@ impl FetchCursor {
 fn parse_response(action: &str, body: &[u8]) -> Result<BTreeMap<String, String>, Error> {
     let text = std::str::from_utf8(body).map_err(|_| Error::Malformed)?;
     let mut fields = BTreeMap::new();
-    for (key, value) in url::form_urlencoded::parse(text.as_bytes()) {
+    for (key, value) in url::form_urlencoded::parse(text.trim().as_bytes()) {
         if fields
             .insert(key.into_owned(), value.into_owned())
             .is_some()
@@ -256,6 +330,7 @@ fn parse_response(action: &str, body: &[u8]) -> Result<BTreeMap<String, String>,
     }
     match fields.get("RESULT").map(String::as_str) {
         Some("OK") => Ok(fields),
+        Some("FAIL" | "AUTH" | "REPLACE") if action == "INSERT" => Ok(fields),
         Some("AUTH") => Err(Error::Authentication),
         Some("FAIL") if action == "STATUS" => Err(Error::InvalidKey),
         Some("FAIL") => Err(Error::Service),
@@ -266,7 +341,7 @@ fn parse_response(action: &str, body: &[u8]) -> Result<BTreeMap<String, String>,
 fn parse_adif(input: &str) -> Result<Vec<(u64, String)>, Error> {
     let mut pos = 0;
     let mut record_start = 0;
-    let mut header = tdigi_core::adif::HeaderState::default();
+    let mut header = crate::adif::HeaderState::default();
     let mut header_fields = std::collections::HashSet::new();
     let mut logid = None;
     let mut has_fields = false;
@@ -339,6 +414,30 @@ fn parse_adif(input: &str) -> Result<Vec<(u64, String)>, Error> {
     Ok(records)
 }
 
+const INVALID_RESPONSE: &str = "Unexpected QRZ response. Try again later.";
+pub fn records_to_qsos(
+    records: Vec<Record>,
+    parse: impl FnOnce(&str) -> Result<Vec<crate::adif::AdifRecord>, &'static str>,
+) -> Result<Vec<crate::awards::Qso>, &'static str> {
+    let input: String = records.iter().map(|record| record.adif.as_str()).collect();
+    let parsed = parse(&input).map_err(|_| INVALID_RESPONSE)?;
+    if parsed.len() != records.len() {
+        return Err(INVALID_RESPONSE);
+    }
+    let mut qsos = Vec::with_capacity(records.len());
+    for (record, parsed) in records.into_iter().zip(parsed) {
+        if parsed.qrz_log_id != Some(record.logid) {
+            return Err(INVALID_RESPONSE);
+        }
+        let Some(mut qso) = parsed.into_contact() else {
+            continue;
+        };
+        qso.confirmed = record.confirmed;
+        qsos.push(qso);
+    }
+    Ok(qsos)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,7 +453,7 @@ mod tests {
             .finish()
     }
 
-    fn server(replies: Vec<String>) -> (String, thread::JoinHandle<Vec<String>>) {
+    pub(super) fn server(replies: Vec<String>) -> (String, thread::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let worker = thread::spawn(move || {
@@ -405,7 +504,7 @@ mod tests {
         (format!("http://{address}/api"), worker)
     }
 
-    fn mock_client(endpoint: String) -> Client {
+    pub(super) fn mock_client(endpoint: String) -> Client {
         let mut client = Client::new().unwrap();
         client.endpoint = endpoint;
         client.interval = Duration::ZERO;
@@ -465,9 +564,9 @@ mod tests {
         ]);
         let records = mock_client(endpoint).fetch("test-key").unwrap();
         worker.join().unwrap();
-        let countries = tdigi_core::dxcc::CountryFile::bundled();
-        let parse = |s: &str| tdigi_core::adif::parse_records(s, &countries).map_err(|_| "invalid");
-        let qsos = crate::qrz_state::records_to_qsos(records, parse).unwrap();
+        let countries = crate::dxcc::CountryFile::bundled();
+        let parse = |s: &str| crate::adif::parse_records(s, &countries).map_err(|_| "invalid");
+        let qsos = records_to_qsos(records, parse).unwrap();
         let contacts: Vec<_> = qsos
             .iter()
             .map(|q| (q.call.as_str(), q.confirmed))
@@ -479,14 +578,14 @@ mod tests {
             adif: report.replace("<CALL:5>K1ABC", "<CALL:5>K!ABC"),
             confirmed: false,
         };
-        assert!(crate::qrz_state::records_to_qsos(vec![invalid], parse).is_err());
+        assert!(records_to_qsos(vec![invalid], parse).is_err());
 
         let mismatch = Record {
             logid: 42,
             adif: report,
             confirmed: true,
         };
-        assert!(crate::qrz_state::records_to_qsos(vec![mismatch], parse).is_err());
+        assert!(records_to_qsos(vec![mismatch], parse).is_err());
     }
 
     #[test]
@@ -507,9 +606,9 @@ mod tests {
         assert_eq!(records.len(), 251);
         assert!(records[0].confirmed && records[250].confirmed && !records[1].confirmed);
         assert_eq!(records[250].adif, second);
-        let countries = tdigi_core::dxcc::CountryFile::bundled();
-        let qsos = crate::qrz_state::records_to_qsos(records, |input| {
-            tdigi_core::adif::parse_records(input, &countries).map_err(|_| "invalid")
+        let countries = crate::dxcc::CountryFile::bundled();
+        let qsos = records_to_qsos(records, |input| {
+            crate::adif::parse_records(input, &countries).map_err(|_| "invalid")
         })
         .unwrap();
         assert_eq!(qsos.len(), 251);
@@ -519,9 +618,9 @@ mod tests {
         assert_eq!(qsos[0].grid.as_deref(), Some("FN31"));
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("awards.json");
-        let mut store = tdigi_core::awards::AwardStore::default();
+        let mut store = crate::awards::AwardStore::default();
         store.replace_source_and_save(&path, "qrz", qsos).unwrap();
-        let cached = tdigi_core::awards::AwardStore::load(&path).unwrap();
+        let cached = crate::awards::AwardStore::load(&path).unwrap();
         assert!(cached.status(291, "20m", "FT8").band_mode_confirmed);
         let requests = worker.join().unwrap();
         let parsed: BTreeMap<_, _> = url::form_urlencoded::parse(requests[2].as_bytes())
@@ -721,17 +820,17 @@ mod tests {
         let service = std::env::var("TDIGI_QRZ_TEST_SERVICE").unwrap();
         assert!(service.starts_with("systems.edmundlim.tdigi.qrz.test."));
         let secret = std::env::var("TDIGI_QRZ_TEST_SECRET").unwrap();
-        assert!(save_key(&secret).is_ok());
-        assert_eq!(save_key("bad\tkey"), Err(Error::InvalidKey));
+        assert!(native_save_key(&secret).is_ok());
+        assert_eq!(native_save_key("bad\tkey"), Err(Error::InvalidKey));
         assert!(
-            load_key()
+            native_load_key()
                 .unwrap()
                 .is_some_and(|value| value.as_str() == secret)
         );
         #[cfg(target_os = "linux")]
         assert_no_plaintext(&secret);
-        assert!(delete_key().is_ok());
-        assert!(load_key().unwrap().is_none());
+        assert!(native_delete_key().is_ok());
+        assert!(native_load_key().unwrap().is_none());
     }
 
     #[cfg(target_os = "linux")]
@@ -741,8 +840,8 @@ mod tests {
         let service = std::env::var("TDIGI_QRZ_TEST_SERVICE").unwrap();
         assert!(service.starts_with("systems.edmundlim.tdigi.qrz.test."));
         let secret = std::env::var("TDIGI_QRZ_TEST_SECRET").unwrap();
-        assert!(matches!(save_key(&secret), Err(Error::Keychain)));
-        assert!(matches!(load_key(), Err(Error::Keychain)));
+        assert!(matches!(native_save_key(&secret), Err(Error::Keychain)));
+        assert!(matches!(native_load_key(), Err(Error::Keychain)));
         assert_no_plaintext(&secret);
     }
 }

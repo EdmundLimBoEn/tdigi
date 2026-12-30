@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod output;
+mod qrz;
 
 mod tci;
 mod wsjtx;
@@ -35,9 +36,11 @@ mod lookup_awards;
 mod plan;
 mod receiver_status;
 mod replay_wav;
+mod scope;
 mod slice_status;
 mod spectrum;
 mod spectrum_summary;
+mod spots;
 use spectrum_summary::SpectrumSummary;
 mod text_lines;
 mod waterfall;
@@ -56,7 +59,33 @@ mod psk_reporter;
 mod radio;
 
 #[derive(Subcommand)]
+enum Probe {
+    /// Receive Main I/Q from the RF deck for five seconds
+    #[command(name = "ic7760-iq")]
+    Ic7760Iq,
+}
+
+#[derive(Subcommand)]
 enum Command {
+    /// Stream IC-7760 display rows over controller USB CI-V until Ctrl-C.
+    Scope(scope::Args),
+    /// Inspect receiver hardware without transmitting
+    #[command(subcommand)]
+    Probe(Probe),
+    /// Manage QRZ Logbook uploads.
+    Qrz {
+        #[command(subcommand)]
+        command: qrz::Command,
+    },
+    /// Append a completed LoggedQso JSON contact to a local ADIF log.
+    LogQso {
+        #[arg(long)]
+        settings: PathBuf,
+        contact: PathBuf,
+        logbook: PathBuf,
+    },
+    /// Stream read-only DX cluster spots using the desktop station profile
+    Spots(spots::Spots),
     /// Report the native SoapySDR runtime, plugins and receivers.
     #[cfg(feature = "soapy")]
     #[command(long_flag = "soapy-diagnostics")]
@@ -399,6 +428,9 @@ enum ProfileArg {
 #[derive(Clone, Copy, ValueEnum)]
 #[value(rename_all = "snake_case")]
 enum LiveSource {
+    /// IC-7760 RF deck USB 3 Main I/Q, following the dial (receive only)
+    #[value(name = "ic7760-iq")]
+    Ic7760Iq,
     RtlTcp,
     UsbAudio,
     Openhpsdr,
@@ -936,7 +968,12 @@ fn log_source(
             freq_hz,
             settings,
         } => {
-            if driver == "usbAudio" && !settings.0["native"].is_null() {
+            if driver == "ic7760-iq" {
+                let _ = writeln!(
+                    out,
+                    "IC-7760 Main I/Q {rate} Hz, following VFO, offset={offset:+} Hz"
+                );
+            } else if driver == "usbAudio" && !settings.0["native"].is_null() {
                 if settings.0["native"]["model"] == "xiegu-g90" {
                     let _ = writeln!(
                         out,
@@ -1189,6 +1226,18 @@ fn open_receiver(
 
 fn run(cli: Cli, console: &Console) -> Result<()> {
     let command = match cli.command {
+        Command::Scope(args) => return args.run(),
+        Command::Probe(Probe::Ic7760Iq) => {
+            console.install_interrupt_handler()?;
+            let cancel = console.session_cancel();
+            return tdigi_ic7760_iq::probe(&mut std::io::stdout().lock(), || cancel.is_cancelled());
+        }
+        Command::Qrz { command } => return qrz::run(command),
+        Command::LogQso {
+            settings,
+            contact,
+            logbook,
+        } => return qrz::log(settings, contact, logbook),
         Command::OpenhpsdrTx {
             settings,
             message,
@@ -1224,6 +1273,7 @@ fn run(cli: Cli, console: &Console) -> Result<()> {
                 Err("SoapySDR diagnostics failed".into())
             };
         }
+        Command::Spots(args) => return args.run(console),
         Command::Radio(command) => return radio::run(command),
         Command::TciCat(args) => return args.run(),
         Command::TciSend(args) => return args.run(),
@@ -1485,6 +1535,18 @@ fn receive_inner(
                 )
             {
                 return Err("Use --band with a saved receiver or --source rtl_tcp.".into());
+            } else if matches!(args.source, Some(LiveSource::Ic7760Iq)) {
+                use tdigi_core::radio::registry::ic7760_iq;
+                if usb_flags
+                    || rtl_flags
+                    || args.band.is_some()
+                    || common.center.is_some()
+                    || common.rate.is_some_and(|r| r != ic7760_iq::RATE)
+                {
+                    return Err("IC-7760 I/Q follows Main at 1920000 samples/s. Tune on the radio and use --offset for a slice.".into());
+                }
+                common.offset.get_or_insert(0);
+                common.config(ic7760_iq::source())?
             } else if hpsdr {
                 if rtl_flags || usb_flags {
                     return Err("Select only OpenHPSDR options.".into());

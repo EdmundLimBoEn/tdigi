@@ -64,6 +64,8 @@ impl From<GainSetting> for SoapyGain {
     deny_unknown_fields
 )]
 pub enum Selection {
+    #[serde(rename = "ic7760-iq")]
+    Ic7760Iq {},
     File {
         config_path: PathBuf,
     },
@@ -105,6 +107,8 @@ pub enum Selection {
         audio_device: String,
         audio_channel: usize,
         receiver: String,
+        #[serde(default)]
+        radio_scope: bool,
     },
 }
 
@@ -621,6 +625,10 @@ impl Applied {
                 };
                 Self::new(receive_plan(source, 0), None)
             }
+            Selection::Ic7760Iq {} => Self::new(
+                receive_plan(tdigi_core::radio::registry::ic7760_iq::source(), 0),
+                None,
+            ),
             Selection::Ic7760 {
                 port,
                 virtual_port,
@@ -630,6 +638,7 @@ impl Applied {
                 audio_device,
                 audio_channel,
                 receiver,
+                radio_scope,
             } => {
                 #[cfg(feature = "audio-output")]
                 {
@@ -659,7 +668,13 @@ impl Applied {
                         probe_deadline(),
                         audio_channel,
                         move || audio_input::input_info(&device),
-                        move || SerialTransport::open(&path, baud),
+                        move || {
+                            if radio_scope {
+                                SerialTransport::open_scope(&path, baud)
+                            } else {
+                                SerialTransport::open(&path, baud)
+                            }
+                        },
                         move |serial| Ic7760::new(serial, address).frequency(&selected),
                     )?;
                     let source = Source::Ic7760 {
@@ -674,6 +689,7 @@ impl Applied {
                         rate,
                         freq_hz,
                         secondary: None,
+                        radio_scope,
                     };
                     Self::new(receive_plan(source, 0), None)
                 }
@@ -688,6 +704,7 @@ impl Applied {
                         audio_device,
                         audio_channel,
                         receiver,
+                        radio_scope,
                     );
                     return Err(config_error(
                         "Audio input unavailable. Use a build with audio support.",
@@ -853,6 +870,18 @@ impl Applied {
                 rate,
                 freq_hz,
                 ..
+            } if driver == "ic7760-iq" => (
+                "ic7760-iq",
+                tdigi_core::radio::registry::ic7760_iq::LABEL.into(),
+                *rate,
+                *freq_hz,
+                None,
+            ),
+            Source::Driver {
+                driver,
+                rate,
+                freq_hz,
+                ..
             } if driver == "openhpsdr" => ("openhpsdr", "OpenHPSDR".into(), *rate, *freq_hz, None),
             Source::Driver {
                 driver,
@@ -874,10 +903,15 @@ impl Applied {
                 port,
                 rate,
                 freq_hz,
+                radio_scope,
                 ..
             } => (
                 "ic7760",
-                format!("Icom IC-7760 {port}"),
+                if *radio_scope {
+                    format!("Icom IC-7760 radio scope · USB audio · {port}")
+                } else {
+                    format!("Icom IC-7760 {port}")
+                },
                 *rate,
                 *freq_hz,
                 None,

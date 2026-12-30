@@ -13,8 +13,9 @@ export const highlightLabels = {
 };
 
 const preferenceControls = [
+  "cluster-enabled", "cluster-node", "cluster-host", "cluster-backfill",
   "my-call", "my-grid", "iaru-region", "station-antenna", "decode-depth", "audio-output", "ic705-enable", "ic705-output", "g90-method", "reporting-enabled",
-  "wsjtx-enabled", "wsjtx-host", "wsjtx-port", "wsjtx-client-id", "wsjtx-ttl",
+  "qrz-upload", "wsjtx-enabled", "wsjtx-host", "wsjtx-port", "wsjtx-client-id", "wsjtx-ttl",
   ...Object.keys(highlightLabels).flatMap(name => ["rule-", "fg-", "bg-"].map(prefix => prefix + name)),
   ...modeChoices.map((_, index) => "mode-visible-" + index),
   ...Object.keys(columnChoices).map(name => "column-" + name)
@@ -114,6 +115,7 @@ export class StationPreferences {
     el("frequency-add").onclick = () => this.addRow();
     el("frequency-reset").onclick = () => this.resetRows();
     el("my-call").oninput = el("my-grid").oninput = () => this.updateConsent(true);
+    el("cluster-enabled").onchange = el("cluster-node").onchange = () => this.updateConsent();
     el("reporting-enabled").onchange = () => {
       if (!el("reporting-enabled").checked && (this.snapshot?.reporter?.enabled || this.busy)) this.disable();
       this.showStatus();
@@ -180,6 +182,11 @@ export class StationPreferences {
     this.revision = snapshot.revision;
     const { station, decode, audio, highlights, reporting } = this.draft;
     set("my-call", station.call);
+    const cluster = this.draft.cluster;
+    el("cluster-enabled").checked = !!cluster?.enabled;
+    el("cluster-backfill").checked = !!cluster?.backfill;
+    set("cluster-node", cluster?.custom != null ? "custom" : "sarts");
+    set("cluster-host", cluster?.custom ?? "");
     set("my-grid", station.grid);
     set("iaru-region", station.iaru_region);
     set("station-antenna", station.antenna);
@@ -227,6 +234,7 @@ export class StationPreferences {
     }
     el("reporting-enabled").checked = reporting.psk_reporter.enabled;
     const udp = { ...WSJTX_DEFAULTS, ...(reporting.wsjtx_udp ?? {}) };
+    el("qrz-upload").checked = reporting.qrz_upload ?? false;
     el("wsjtx-enabled").checked = udp.enabled;
     set("wsjtx-host", udp.host);
     set("wsjtx-port", udp.port);
@@ -272,7 +280,7 @@ export class StationPreferences {
       // Never carry a pending enable to a different receiver identity.
       if (["ic705-enable", "ic705-output", "g90-method"].includes(id) &&
           JSON.stringify(oldSource) !== JSON.stringify(this.draft.source?.settings)) continue;
-      if (id === "reporting-enabled" && val &&
+      if (["reporting-enabled", "cluster-enabled"].includes(id) && val &&
           (oldStation.call !== this.draft.station.call || oldStation.grid !== this.draft.station.grid)) continue;
       if (id === "audio-output") selectAudioOutput(val, snapshot.audioDevices);
       else setControl(id,val);
@@ -367,6 +375,8 @@ export class StationPreferences {
   updateConsent(identityChanged = false) {
     if (!this.draft) return;
     const call = callIdentity(value("my-call")), grid = gridIdentity(value("my-grid"));
+    el("cluster-address").hidden = value("cluster-node") !== "custom";
+    el("cluster-warning").hidden = !el("cluster-enabled").checked || !!call;
     const changed = call !== callIdentity(this.draft.station.call ?? "") || grid !== gridIdentity(this.draft.station.grid ?? "");
     const checkbox = el("reporting-enabled");
     if (identityChanged && changed) checkbox.checked = false;
@@ -423,6 +433,14 @@ export class StationPreferences {
     if (call && call !== this.draft.station.call && !validCall(call)) this.invalid("my-call","Invalid call");
     if (grid && !validGrid(grid)) this.invalid("my-grid","Invalid locator");
     Object.assign(next.station,{call,grid,iaru_region:Number(value("iaru-region")),antenna:value("station-antenna")});
+    next.cluster = {
+      enabled: el("cluster-enabled").checked,
+      custom: value("cluster-node") === "custom" ? value("cluster-host").trim() : null,
+      backfill: el("cluster-backfill").checked
+    };
+    if (next.cluster.enabled && !call) {
+      this.invalid("my-call", "Enter My Call above to see spots.");
+    }
     next.decode.depth = value("decode-depth");
     const hidden = modeChoices.filter((_, index) => !el("mode-visible-" + index).checked);
     if (hidden.length === modeChoices.length) this.invalid("mode-visible-0", "Keep at least one decoder mode visible");
@@ -472,6 +490,7 @@ export class StationPreferences {
       port: value("wsjtx-port"), clientId: value("wsjtx-client-id"), ttl: value("wsjtx-ttl") });
     if (udpError) this.invalid(...udpError);
     next.reporting.wsjtx_udp = udp;
+    next.reporting.qrz_upload = el("qrz-upload").checked;
     return next;
   }
 

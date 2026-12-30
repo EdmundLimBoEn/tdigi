@@ -76,6 +76,12 @@ pub struct CaptureInvalidated {
 }
 
 impl CaptureInvalidated {
+    pub(crate) fn with_cause(reason: &'static str, cause: crate::Error) -> Self {
+        Self {
+            reason,
+            cause: Some(cause),
+        }
+    }
     pub fn new(reason: &'static str) -> Self {
         Self {
             reason,
@@ -123,6 +129,10 @@ pub trait IqSource: Send {
     /// Real-valued AF adapted for decoding has no independently tunable IQ span.
     fn is_audio(&self) -> bool {
         false
+    }
+    /// Independent display data, never passed through the IQ monitor.
+    fn radio_scope(&self) -> Option<crate::radio::ic7760::scope::ScopeDisplay> {
+        None
     }
     fn has_spectrum(&self) -> bool {
         !self.is_audio()

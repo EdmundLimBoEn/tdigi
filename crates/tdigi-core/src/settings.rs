@@ -27,6 +27,8 @@ pub struct Settings {
     pub swl: bool,
     #[serde(default)]
     pub station: StationSettings,
+    #[serde(default)]
+    pub cluster: crate::cluster::ClusterSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -53,6 +55,7 @@ impl Default for Settings {
             version: VERSION,
             swl: true,
             station: StationSettings::default(),
+            cluster: Default::default(),
             source: None,
             imported_config: None,
             receive_plan: None,
@@ -312,6 +315,8 @@ impl Default for HighlightSettings {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ReportingSettings {
+    #[serde(deserialize_with = "strict_bool")]
+    pub qrz_upload: bool,
     pub psk_reporter: PskReporterSettings,
     pub wsjtx_udp: WsjtxUdpSettings,
 }
@@ -868,8 +873,10 @@ impl Settings {
         let mut settings = Self::parse_cancellable(&config::read_file(path)?, cancel)?;
         settings.rebase_path(path)?;
         if !owned {
+            settings.cluster = Default::default();
             settings.reporting.psk_reporter.revoke();
             settings.reporting.wsjtx_udp.enabled = false;
+            settings.reporting.qrz_upload = false;
             settings.transmit = TransmitSettings::default();
             settings.decode.fallback_path = None;
             settings.imported_config = Some(std::path::absolute(path)?);
@@ -1216,6 +1223,9 @@ impl Settings {
         Ok(match source {
             Source::File { .. } => return Err("Band presets require a live source".into()),
             Source::Ic7760 { .. } => return Err(BAND_AUDIO_INPUT.into()),
+            Source::Driver { driver, .. } if driver == "ic7760-iq" => {
+                return Err("Tune Main on the IC-7760 and select a slice offset.".into());
+            }
             Source::Driver { driver, .. } if matches!(driver.as_str(), "usbAudio" | "tci") => {
                 return Err(BAND_AUDIO_INPUT.into());
             }
@@ -1343,6 +1353,9 @@ impl Settings {
                 slices
             }
             ReceivePlan::Band { meters } => {
+                if matches!(&source, Source::Driver { driver, .. } if driver == "ic7760-iq") {
+                    return Err("Tune Main on the IC-7760 and select a slice offset.".into());
+                }
                 if !source.is_live() {
                     return Err("Band presets require a live source".into());
                 }
@@ -1486,6 +1499,9 @@ impl Settings {
             return Err("My Call: invalid station text".into());
         }
         self.station.call = self.station.call.trim().to_ascii_uppercase();
+        if self.cluster.enabled {
+            self.cluster.login(&self.station.call)?;
+        }
         self.station.grid = canonical_grid(&self.station.grid)?;
         if !text_field(&self.station.antenna, 128) || !text_field(&self.station.tz, 128) {
             return Err("Station Details: invalid antenna or time zone text".into());
@@ -1589,7 +1605,9 @@ impl Settings {
 
 // strict_booleans restricts spelling, but a typed bool still coerces quoted
 // text. Request the actual scalar type so that a string cannot grant consent.
-fn strict_bool<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
+pub(crate) fn strict_bool<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<bool, D::Error> {
     struct Visitor;
     impl serde::de::Visitor<'_> for Visitor {
         type Value = bool;
@@ -2235,6 +2253,7 @@ mod tests {
         for section in [
             "reporting: {psk_reporter: {enabled: VALUE, confirmed_call: K1ABC, confirmed_grid: FN42}}",
             "reporting: {wsjtx_udp: {enabled: VALUE}}",
+            "reporting: {qrz_upload: VALUE}",
             "transmit: {enabled: VALUE}",
             "transmit: {auto_sequence: VALUE}",
             "working_frequencies: [{region: 3, meters: 20, mode: FT8, dial_hz: 14074000, enabled: VALUE}]",

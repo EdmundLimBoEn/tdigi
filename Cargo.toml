@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/tdigi-core", "crates/tdigi-cli", "crates/tdigi-app"]
+members = ["crates/tdigi-core", "crates/tdigi-cli", "crates/tdigi-app", "crates/tdigi-ic7760-iq"]
 default-members = ["crates/tdigi-core", "crates/tdigi-cli"]
 resolver = "3"
 

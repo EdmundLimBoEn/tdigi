@@ -55,6 +55,7 @@
     <div id="power-scale" aria-hidden="true"></div>
     <div id="elapsed" aria-hidden="true"></div>
     <div id="markers"></div>
+    <div id="spot-markers"></div>
     <span id="cursor" hidden></span>
     <div id="signal" hidden><span></span></div>
     <div id="listen-overlay" hidden>
@@ -83,16 +84,29 @@
 <nav class="log-tools" aria-label="Activity">
   <div id="mode-tabs"><button id="all-modes">All</button></div>
   <div class="spacer"></div>
+  <div id="spot-filters" hidden>
+    <select id="spot-band" aria-label="Spot band"><option value="">All bands</option></select>
+    <select id="spot-mode" aria-label="Spot mode"><option value="">All modes</option></select>
+    <label><input type="checkbox" id="spot-needed"> Needed only</label>
+    <button id="spot-settings">Cluster settings</button>
+  </div>
   <select id="filter" aria-label="Show"><option value="all">All messages</option><option value="cq">CQ only</option><option value="mine">My call</option></select>
   <button id="columns" title="Decode columns" aria-label="Decode columns"><svg viewBox="0 0 20 20"><path d="M2 6h9m4 0h3M2 14h3m4 0h9"/><circle cx="13" cy="6" r="2"/><circle cx="7" cy="14" r="2"/></svg></button>
   <button id="pane-menu" popovertarget="pane-options">Panes ▾</button>
   <button id="panes" aria-haspopup="dialog" aria-controls="drawer" disabled>Panes settings</button>
   <div id="pane-options" popover><div id="pane-checks" role="group" aria-label="Visible modes"></div><button id="decoder-settings">Decoder settings…</button></div>
+  <span class="dim" id="radio-scope-label" hidden>Radio scope · No I/Q · Click to tune VFO</span>
   <div id="zoom"><button id="zoom-out" aria-label="Zoom out">−</button><button id="span" title="Reset zoom" disabled></button><button id="zoom-in" aria-label="Zoom in">+</button>
     <button type="button" id="scope-full" disabled>Full IQ span</button></div>
 </nav>
 <main>
   <div id="panels" aria-label="Activity">
+    <div class="rows" id="spots" hidden>
+      <table class="decode-table" aria-label="DX cluster spots"><thead><tr>
+        <th>UTC</th><th>SGT</th><th>Freq (kHz)</th><th>DX call</th><th>Band</th><th>Mode</th><th>DXCC</th><th>Award</th><th>Spotter</th><th>Comment</th>
+      </tr></thead><tbody></tbody></table>
+      <p class="empty">Turn on the DX cluster in General settings to see spots.</p>
+    </div>
     <div class="rows" id="combined" tabindex="0">
       <table class="decode-table" aria-label="All messages"><thead><tr></tr></thead><tbody></tbody></table>
       <p class="empty">No decoded messages yet.</p>
@@ -104,12 +118,13 @@
   <div class="status-line">
     <span id="heartbeat" role="status" title="Waiting for backend" aria-label="Waiting for backend"></span>
     <span id="phase">idle</span><span class="stat"><b id="records">0</b> decodes</span><span class="call" id="station"></span><span id="receiver-status"></span>
+    <span id="cluster-status" role="status">DX cluster off</span>
     <details class="receiver-detail">
-      <summary>IQ</summary>
+      <summary id="metrics-kind">IQ</summary>
       <div class="receiver-metrics">
         <div class="scale"><span id="scale-floor">— dBFS</span><span id="power-key" aria-hidden="true"></span><span id="scale-ceiling">— dBFS</span><span id="scope-info" class="dim">Relative dBFS / FFT bin</span><span id="scope-status">Waiting for IQ</span></div>
         <span>RF center <b id="center">—</b></span><span>Sample rate <b id="rate">—</b></span><span>Gain <b id="gain">—</b></span>
-        <span id="config-label"></span><span>IQ <b id="captured">—</b></span><span>Lost samples <b id="lost">—</b></span><span>Overflows <b id="overflows">—</b></span><span>Unknown gaps <b id="unknown">—</b></span><span>Slots <b id="slots">—</b></span><span>Dropped slots <b id="dropped">—</b></span><span>Clipped PCM <b id="clipped">—</b></span><span id="cw-drops" hidden></span><span id="timing"></span>
+        <span id="config-label"></span><span><span id="capture-kind">IQ</span> <b id="captured">—</b></span><span>Lost samples <b id="lost">—</b></span><span>Overflows <b id="overflows">—</b></span><span>Unknown gaps <b id="unknown">—</b></span><span>Slots <b id="slots">—</b></span><span>Dropped slots <b id="dropped">—</b></span><span>Clipped PCM <b id="clipped">—</b></span><span id="cw-drops" hidden></span><span id="timing"></span>
       </div>
     </details>
     <span class="spacer"></span>
@@ -117,6 +132,24 @@
     <span id="sgt">SGT —</span><span id="utc">UTC —</span>
   </div>
 </footer>
+<dialog id="log-contact">
+  <form id="contact-form">
+    <header><h2>Log completed QSO</h2><button type="button" id="contact-cancel">Cancel</button></header>
+    <p id="contact-summary"></p>
+    <p>Confirm you worked this station. Check the UTC times and transmit frequency before logging.</p>
+    <label>Start (UTC)<input type="datetime-local" step="1" required name="start"></label>
+    <label>End (UTC)<input type="datetime-local" step="1" required name="end"></label>
+    <label>Transmit frequency (Hz)<input id="contact-frequency" type="number" min="1" required name="hz"></label>
+    <label>DX grid<input name="grid" maxlength="8"></label>
+    <div class="fields">
+      <label>Report sent<input name="sent" required></label>
+      <label>Report received<input name="received" required></label>
+    </div>
+    <p id="contact-error" role="alert"></p>
+    <button type="submit">Log QSO</button>
+    <button type="submit" value="upload">Upload to QRZ</button>
+  </form>
+</dialog>
 <dialog id="drawer" aria-labelledby="settings-title">
   <div class="banner" id="swl-dialog">SWL MODE — RX ONLY, TX DISABLED</div><header><div><h2 id="settings-title">Receive settings</h2><p id="tx-stop-warning" role="alert"></p></div><button type="button" id="tx-stop-dialog" aria-keyshortcuts="Control+Alt+Shift+T" title="Stop transmitting (Ctrl+Alt+Shift+T). Not available on Linux Wayland.">Stop TX</button><button type="button" id="dismiss" aria-label="Close settings">×</button></header>
   <nav id="settings-tabs" role="tablist" aria-label="Settings">
@@ -224,6 +257,10 @@
         <label for="usb-cat">CAT address (IP:port)</label>
         <input id="usb-cat" disabled required type="text" spellcheck="false">
       </fieldset>
+      <fieldset data-source-kind="ic7760-iq" hidden disabled>
+        <legend>RF deck USB 3 · Receive only</legend>
+        <p>Connect the rear USB 3 port and tune Main on the radio. The waterfall follows Main at 1.92 MS/s with about 1.66 MHz of usable bandwidth.</p>
+      </fieldset>
       <fieldset id="ic7760-fields" data-source-kind="ic7760" hidden disabled>
         <p>Set USB SEND to OFF on the radio before connecting.</p>
         <label for="ic7760-port">Serial port</label>
@@ -235,6 +272,9 @@
         <input id="ic7760-address" type="text" value="B2" pattern="[0-9A-Fa-f]{1,2}" required>
         <label for="ic7760-baud">Baud rate</label>
         <input id="ic7760-baud" type="number" value="19200" min="1" required>
+        <label for="ic7760-scope">Waterfall</label>
+        <select id="ic7760-scope"><option value="off">Off · USB audio only</option><option value="radio">Radio scope · USB audio · RX only</option></select>
+        <p id="ic7760-scope-help" hidden>Radio display only, no I/Q. Decode from USB audio. Click the waterfall to tune the selected VFO.</p>
         <label for="ic7760-keying">Push-to-talk method</label>
         <select id="ic7760-keying" required><option value="cat">CAT</option><option value="rts">RTS</option><option value="dtr">DTR</option></select>
         <label for="ic7760-audio">Audio input</label>
@@ -311,6 +351,14 @@
       </div>
       <label for="iaru-region">IARU Region:</label>
       <select id="iaru-region"><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
+      <h3 id="cluster-title">DX cluster</h3>
+      <label><input type="checkbox" id="cluster-enabled"> Connect using My Call</label>
+      <p id="cluster-warning" role="status" hidden>Enter My Call above to see spots.</p>
+      <p>Read-only. Your call sign is sent to the node over unencrypted telnet.</p>
+      <label for="cluster-node">Node</label>
+      <select id="cluster-node"><option value="sarts">SARTS (Singapore)</option><option value="custom">Custom</option></select>
+      <label id="cluster-address" hidden>Host and port<input type="text" id="cluster-host" spellcheck="false" placeholder="localhost:7300"></label>
+      <label><input type="checkbox" id="cluster-backfill"> Load the last 30 spots on connect</label>
       <h3>Session recording</h3>
       <label><input id="record-iq" type="checkbox"> Include raw IQ in the next recording</label>
       <p>Allow about 16 MB/s at 2.048 Msps. Audio and decodes are always saved.</p>
@@ -347,6 +395,22 @@
       <button id="frequency-add" type="button">Add</button><button id="frequency-reset" type="button">Reset</button>
     </section>
     <section id="panel-reporting" role="tabpanel" aria-labelledby="tab-reporting" hidden>
+      <h3>QRZ Logbook</h3>
+      <p>QRZ may require a paid subscription for API access.</p>
+      <label class="check-label"><input type="checkbox" id="qrz-upload"> Upload completed QSOs to QRZ Logbook</label>
+      <p>Queued uploads resume when enabled. Save your key separately. If the keychain is unavailable on Linux or macOS, TDIGI saves it in a private config file.</p>
+      <label for="qrz-key">Logbook API key</label>
+      <!-- Keep an extra character so Save can detect an overlong key. -->
+      <input id="qrz-key" type="password" placeholder="QRZ API key · paid access may be required" autocomplete="off" spellcheck="false" maxlength="257">
+      <button type="button" id="qrz-test">Test key</button>
+      <button type="button" id="qrz-save">Save key</button>
+      <button type="button" id="qrz-delete">Delete key</button>
+      <button type="button" id="qrz-sync">Sync logbook</button>
+      <dl class="settings-status">
+        <dt>Status</dt><dd id="qrz-status">Loading…</dd>
+        <dt>Last sync</dt><dd id="qrz-last-sync">—</dd>
+      </dl>
+      <p id="qrz-error" role="status" hidden></p>
       <h3>PSK Reporter</h3>
       <p>Receiver call, grid, antenna (if supplied) and decoded sender data are sent to public PSK Reporter.</p>
       <label class="check-label"><input id="reporting-enabled" type="checkbox"> Enable PSK Reporter Spotting</label>
@@ -380,19 +444,6 @@
         <dt>Last send (UTC)</dt><dd id="wsjtx-last-send">—</dd>
         <dt>Last error</dt><dd id="wsjtx-error">—</dd>
       </dl>
-      <h3>QRZ Logbook</h3>
-      <p>A QRZ subscription with Logbook API access is required.</p>
-      <label for="qrz-key">Logbook API key</label>
-      <!-- Keep an extra character so Save can detect an overlong key. -->
-      <input id="qrz-key" type="password" autocomplete="off" spellcheck="false" maxlength="257">
-      <button type="button" id="qrz-save">Save key</button>
-      <button type="button" id="qrz-delete">Delete key</button>
-      <button type="button" id="qrz-sync">Sync logbook</button>
-      <dl class="settings-status">
-        <dt>Status</dt><dd id="qrz-status">Loading…</dd>
-        <dt>Last sync</dt><dd id="qrz-last-sync">—</dd>
-      </dl>
-      <p id="qrz-error" role="status" hidden></p>
     </section>
     <section id="panel-colors" role="tabpanel" aria-labelledby="tab-colors" hidden>
       <h3>Colors</h3>

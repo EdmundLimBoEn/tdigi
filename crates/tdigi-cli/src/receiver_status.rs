@@ -28,6 +28,7 @@ impl Receiver {
             Source::Soapy { .. } => ("soapy", "driver"),
             Source::RtlTcp { .. } => ("rtl_tcp", "requested"),
             Source::WebSdr { .. } => ("web_sdr", "requested"),
+            Source::Driver { driver, .. } if driver == "ic7760-iq" => ("ic7760-iq", "driver"),
             Source::Driver { .. } => ("driver", "requested"),
             Source::Ic7760 { .. } => ("ic7760", "driver"),
         };
@@ -547,6 +548,7 @@ slices: [{name: cw, mode: CW, decoder: cw, offset_hz: 0}]"#,
             rate: 24_000,
             freq_hz: 7_074_000,
             secondary: None,
+            radio_scope: false,
         };
         let mut out = Vec::new();
         crate::log_source(&mut out, &radio, 0, true, false).unwrap();

@@ -209,3 +209,85 @@ TDIGI prepares the waveform before starting audio or requesting PTT.
   not provide ADIF file export.
 
 Written by gpt-6.2-sol in Codex on behalf of Edmund.
+
+## QRZ Logbook uploads
+
+Under **Settings → Reporting**, enter your logbook API key. **Test key**
+shows the owner and QSO count without saving. Choose **Save key**, select
+**Upload completed QSOs to QRZ Logbook**, then **Apply settings**. The default
+is off. The key is shared with award sync and the CLI. TDIGI uses the OS
+credential store. If the store is unavailable when saving on Linux or macOS,
+TDIGI writes a separate `qrz.key` in its config directory with mode `0600`.
+The key is never part of the YAML profile.
+
+In Call history, select a signal, choose **Log completed QSO…**, check the
+station, UTC times, transmit frequency and reports, then choose **Log QSO**.
+**Upload to QRZ** requests a single upload even if automatic uploads are off.
+The WSJT-X announcement still runs when configured. Receiving a signal or
+sending a message by itself does not log a contact. SWL records are skipped.
+
+The desktop retries queued contacts while uploads are enabled. Delays start
+at 30 seconds and double up to an hour. Disabling pauses retries. The shared
+application data directory holds `qrz-outbox.sqlite3`. Success removes the
+ADIF payload and keeps the call, UTC date, start time and band to prevent
+resubmission. Check the selected call's QRZ history for failure details.
+The saved key selects the destination for pending contacts, so check the
+outbox before switching logbooks.
+
+The CLI uses the same settings flag, `reporting.qrz_upload: true`, in a
+trusted station profile. For example, with this contact in `contact.json`
+
+```json
+{"dxCall":"K1ABC","dxGrid":"FN31","mode":"FT8","txFrequencyHz":14075512,
+ "timeOn":"2026-12-30T04:00:00Z","timeOff":"2026-12-30T04:01:30Z",
+ "reportSent":"-08","reportReceived":"-12"}
+```
+
+`tdigi log-qso --settings config.yaml contact.json log.adi` appends to
+the local ADIF file and attempts upload if enabled. The station callsign
+and grid default to the profile. After an upload error, retry via the
+outbox to avoid appending another local copy.
+
+- `tdigi qrz status` tests the saved key.
+- `tdigi qrz upload log.adi` queues a complete file and attempts each contact.
+- `tdigi qrz outbox` lists pending contacts and failure reasons.
+- `tdigi qrz outbox --retry` retries pending contacts immediately.
+
+## Read-only DX cluster
+
+In General settings, enter My Call and turn on **Connect using My Call**.
+The default node is SARTS (Singapore) at `dxc.sarts.dcs1.biz:7300`.
+Choose Custom for another telnet host and port. Telnet sends the station
+call in clear text. The cluster is off by default and stays off when
+importing a receiver file. The optional history request sends `sh/dx 30`
+once after login. Keep-alive uses TCP probes.
+
+```yaml
+cluster:
+  enabled: false
+  custom: null
+  backfill: false
+```
+
+Spots retains the latest 300 reports in memory across reconnects.
+The band and mode filters also apply to waterfall markers. Multiple
+calls on one frequency share a marker. Click again to cycle through them.
+A click selects the call in the inspector and moves Listen within the
+running receiver's usable span, preserving its audio on/off state.
+Out-of-span spots can still be inspected. TDIGI leaves the RF center alone.
+
+The CLI command explicitly starts one read-only feed without changing the
+desktop setting. It uses the saved station, cluster, countries and award
+store. Override the station or endpoint for this run with `--call CALL` or
+`--cluster HOST:PORT`. Stop with Ctrl+C.
+
+```sh
+tdigi spots --band 20m --needed --json
+```
+
+JSON Lines includes frequency in Hz and kHz, UTC, the optional trailing
+locator, and DXCC award flags. Mode comes from the comment. Without an
+explicit mode, a spot never earns new-mode credit. Credit is checked in
+order of new entity (`needed`), `new_band`, `new_mode`, then `worked`.
+An empty log counts known entities as needed. Unresolved DXCC codes
+are `unknown`. Needed only includes the first three categories.

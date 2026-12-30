@@ -594,6 +594,7 @@ fn discover_jt9(
 
 #[derive(Default)]
 struct Inner {
+    cluster: crate::spots::Feed,
     callsigns: tdigi_core::callsigns::Callsigns,
     state: Snapshot,
     catalog: Catalog,
@@ -601,6 +602,7 @@ struct Inner {
     probe: Option<Cancel>,
     progress: Option<Arc<SessionProgress>>,
     monitor: Option<MonitorControl>,
+    radio_scope: Option<tdigi_core::radio::ic7760::scope::ScopeDisplay>,
     next_progress: Option<Instant>,
     cancel: Option<Cancel>,
     tci: Option<tdigi_core::radio::tci::Settings>,
@@ -720,6 +722,12 @@ impl Inner {
             }
         }
         let station = &self.settings.station;
+        self.cluster
+            .configure(if !self.closing && self.settings.cluster.enabled {
+                self.settings.cluster.login(&station.call).ok()
+            } else {
+                None
+            });
         self.callsigns.set_station(&station.call);
         let consent = &self.settings.reporting.psk_reporter;
         let enabled = !self.closing && consent.eligible(station);
@@ -967,7 +975,7 @@ fn select_runtime(settings: &Settings, plan: Applied) -> Result<(Applied, Settin
     candidate.imported_config = None;
     let dial = plan.requested().dial_hz;
     if plan.config.source.is_live()
-        && !matches!(&plan.config.source, tdigi_core::config::Source::Driver { driver, .. } if matches!(driver.as_str(), "usbAudio" | "smartsdr" | "tci"))
+        && !matches!(&plan.config.source, tdigi_core::config::Source::Driver { driver, .. } if matches!(driver.as_str(), "usbAudio" | "smartsdr" | "tci" | "ic7760-iq"))
         && let Some(meters) = selected_band(&candidate, dial)
     {
         candidate
@@ -1045,6 +1053,7 @@ impl Controller {
         let state = &inner.state;
         let unavailable = || CommandError::new("Transmit", text::RECEIVER_UNAVAILABLE, None);
         if inner.closing
+            || inner.radio_scope.is_some()
             || state.config_revision != revision
             || state.session_id != session_id
             || state.phase != Phase::Running
@@ -1063,6 +1072,9 @@ impl Controller {
             .and_then(|_| inner.primary_capture.current())
             .ok_or_else(unavailable)?;
         let effective = state.effective.as_ref().ok_or_else(unavailable)?;
+        if effective.source == "ic7760-iq" {
+            return Err(unavailable());
+        }
         let request = state.session_requested.as_ref().ok_or_else(unavailable)?;
         let dial = effective.dial_hz;
         use tdigi_core::settings::TransmitPtt;
@@ -1318,6 +1330,15 @@ impl Controller {
         Ok(())
     }
 
+    pub fn spots(&self) -> (Arc<Mutex<crate::spots::State>>, String, u64) {
+        let inner = self.0.lock().unwrap();
+        (
+            inner.cluster.state.clone(),
+            inner.settings.station.grid.clone(),
+            inner.state.config_revision,
+        )
+    }
+
     pub fn settings_view(&self) -> SettingsView {
         #[cfg(feature = "audio-output")]
         let outputs = || {
@@ -1396,11 +1417,17 @@ impl Controller {
         self.0.lock().unwrap().callsigns.clone()
     }
 
+    pub fn qrz_enabled(&self) -> bool {
+        let inner = self.0.lock().unwrap();
+        !inner.closing && inner.settings.reporting.qrz_upload
+    }
+
     /// Announce a logged contact to WSJT-X UDP listeners (types 5 and 12).
     /// Blank My Call / My Grid are filled from Station Details.
     pub fn log_qso(
         &self,
         mut qso: tdigi_core::wsjt_udp::logged::LoggedQso,
+        manual: bool,
     ) -> Result<(), CommandError> {
         let inner = self.0.lock().unwrap();
         if qso.my_call.trim().is_empty() {
@@ -1414,10 +1441,21 @@ impl Controller {
             .map_err(|e| CommandError::new("Config", e, Some("qso")))?;
         inner.callsigns.remember(&qso.dx_call);
         inner.callsigns.remember(&qso.my_call);
-        inner
-            .wsjtx
-            .log_qso(qso)
-            .map_err(|e| CommandError::new("Config", e, Some("wsjtx_udp")))
+        let upload = manual || inner.settings.reporting.qrz_upload;
+        let announce = if inner.settings.reporting.wsjtx_udp.enabled || !upload {
+            inner
+                .wsjtx
+                .log_qso(qso.clone())
+                .map_err(|e| CommandError::new("Config", e, Some("wsjtx_udp")))
+        } else {
+            Ok(())
+        };
+        drop(inner);
+        if upload {
+            tdigi_core::qrz::Outbox::log(&qso, manual)
+                .map_err(|e| CommandError::new("Config", e, Some("qrz")))?;
+        }
+        announce
     }
 
     pub fn revoke_reporting(&self) -> Result<(), CommandError> {
@@ -1640,7 +1678,58 @@ impl Controller {
         result.map_err(settings_error)
     }
 
+    pub fn tune_radio_scope(
+        &self,
+        session_id: u64,
+        view_revision: u64,
+        hz: u64,
+    ) -> Result<Status, CommandError> {
+        let inner = self.0.lock().unwrap();
+        let state = &inner.state;
+        let Some(display) = inner.radio_scope.as_ref().filter(|_| {
+            !inner.closing
+                && state.phase == Phase::Running
+                && session_id == state.session_id
+                && state
+                    .spectrum
+                    .as_ref()
+                    .is_some_and(|frame| frame.view_revision == view_revision)
+        }) else {
+            return Err(CommandError::new("Scope", "Radio scope unavailable.", None));
+        };
+        display
+            .request_tune(view_revision, hz)
+            .map_err(|e| CommandError::new("Scope", e, None))?;
+        Ok(state.status.clone())
+    }
+
     fn refresh_progress(inner: &mut Inner) {
+        let state = &mut inner.state;
+        if state.phase == Phase::Running
+            && let Some(display) = &inner.radio_scope
+            && let Some(dial_hz) = state.effective.as_ref().map(|e| e.dial_hz)
+            && let Some((view_revision, row)) = display.take_row(dial_hz as u64)
+        {
+            let span = row.high_hz - row.low_hz;
+            state.spectrum_sequence += 1;
+            state.spectrum_produced += 1;
+            state.spectrum = Some(Arc::new(SpectrumFrame {
+                session_id: state.session_id,
+                sequence: state.spectrum_sequence,
+                produced: state.spectrum_produced,
+                dial_hz,
+                epoch: state.audio_epoch.unwrap_or_default(),
+                center_hz: row.low_hz + span / 2,
+                rate_hz: span as u32,
+                receiver_id: "default".into(),
+                view_revision,
+                first_bin_hz: row.low_hz as f64,
+                bin_hz: span as f64 / (row.amplitudes.len() - 1) as f64,
+                view_low_hz: row.low_hz as f64,
+                view_high_hz: row.high_hz as f64,
+                bins: row.amplitudes,
+            }));
+        }
         let now = Instant::now();
         if inner.next_progress.is_none_or(|next| now >= next)
             && let Some(progress) = &inner.progress
@@ -2170,6 +2259,7 @@ impl Controller {
             inner.reporter.clear_session();
             inner.wsjtx.end_session();
             inner.monitor = None;
+            inner.radio_scope = None;
             let finished = inner.state.phase == Phase::Finished;
             if let Some(listen) = &mut inner.state.listen {
                 listen.enabled = false;
@@ -2244,6 +2334,7 @@ impl Controller {
             tdigi_core::radio::registry::usb_audio::native_model(&plan.config.source);
         let tci = tdigi_core::radio::tci::Settings::from_source(&plan.config.source).ok();
         let live = source.is_live();
+        let radio_scope = source.radio_scope();
         let ptt_provider = source.ptt_provider();
         let mut requested = plan.requested();
         let info = source.info();
@@ -2261,6 +2352,7 @@ impl Controller {
                     && inner.settings.transmit.ptt == Some(tdigi_core::settings::TransmitPtt::Tci)
             },
             readback: match requested.source {
+                _ if radio_scope.is_some() => "ic7760Scope",
                 _ if native_model == Some(tdigi_core::radio::native::Model::Ic705) => "ic705",
                 _ if native_model == Some(tdigi_core::radio::native::Model::XieguG90) => {
                     "xiegu-g90"
@@ -2335,6 +2427,7 @@ impl Controller {
             inner.primary_capture = session.capture_watch();
             inner.monitor = has_spectrum.then(|| control.clone());
             inner.tci = tci;
+            inner.radio_scope = radio_scope;
             inner.ptt_provider = ptt_provider;
             inner.decoder_resource = resource.to_owned();
             inner.decoder_fallback = fallback.map(Path::to_owned);
@@ -2417,7 +2510,13 @@ impl Controller {
                         if inner.state.effective.as_ref().is_some_and(|e| {
                             matches!(
                                 e.readback,
-                                "rigctld" | "flrig" | "tci" | "nativeCat" | "ic705" | "xiegu-g90"
+                                "rigctld"
+                                    | "flrig"
+                                    | "tci"
+                                    | "nativeCat"
+                                    | "ic705"
+                                    | "xiegu-g90"
+                                    | "ic7760Scope"
                             )
                         }) {
                             let state = &mut inner.state;
@@ -2834,6 +2933,7 @@ impl Controller {
     pub fn close(&self) {
         let mut inner = self.0.lock().unwrap();
         inner.closing = true;
+        inner.cluster.configure(None);
         let _ = inner.reporter.configure(None);
         inner.wsjtx.configure(None);
         if let Some(cancel) = &inner.probe {
@@ -3456,6 +3556,19 @@ mod tests {
             .unwrap();
         session.arm(context, true, epoch).unwrap();
         session.status().request_epoch.parse().unwrap()
+    }
+
+    #[cfg(feature = "audio-output")]
+    #[test]
+    fn radio_scope_blocks_even_a_previously_enabled_transmitter() {
+        use tdigi_core::decoder::Mode;
+        let controller = transmit_receiver("ic7760");
+        during_capture(&controller, || {
+            assert!(controller.transmit_context(7, 41, Mode::Ft8).is_ok());
+            controller.0.lock().unwrap().radio_scope = Some(Default::default());
+            assert!(controller.transmit_context(7, 41, Mode::Ft8).is_err());
+            assert!(controller.tune_radio_scope(40, 1, 14_090_000).is_err());
+        });
     }
 
     #[cfg(feature = "audio-output")]
