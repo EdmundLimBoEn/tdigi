@@ -291,6 +291,12 @@ function render(snapshot) {
   const cwDrops = Object.entries(state.counters?.cwEventsDropped ?? {}).filter(([, count]) => count > 0);
   const digitalDrops = Object.entries(state.counters?.digitalEventsDropped ?? {}).filter(([, count]) => count > 0);
   const drops = [...cwDrops, ...digitalDrops, ...Object.entries(state.counters?.audioBlocksDroppedBySlice ?? {}).filter(([, count]) => count > 0).map(([slice, count]) => [slice + " audio blocks", count]), ...Object.entries(state.counters?.textEventsDropped ?? {}).filter(([, count]) => count > 0)];
+  const audio = state.listen?.audioStats;
+  for (const [label, count] of [
+    ["Listen underruns", audio?.underrunEvents], ["missing frames", audio?.underruns],
+    ["device xruns", audio?.deviceXruns], ["Listen IQ blocks", state.listen?.monitorOverflows],
+    ["Listen PCM frames", state.listen?.pcmWriteDrops]
+  ]) if (count > 0) drops.push([label, count]);
   el("cw-drops").hidden = !drops.length;
   text("cw-drops", drops.length ? "Dropped live data: " + formatSliceCounts(drops) : "");
   updateControls();
