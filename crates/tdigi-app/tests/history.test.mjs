@@ -65,3 +65,59 @@ test("old default colors adapt to the desktop without replacing an edited pair",
   const custom = {...stored, bg:"#000000"};
   assert.deepEqual(desktopColors("own_call",custom), custom);
 });
+
+test("only an explicit manual submission overrides the upload preference", async t => {
+  const {History} = await import("../ui/history.js");
+  globalThis.document = {getElementById: () => ({})};
+  t.after(() => { delete globalThis.document; });
+  const fields = Object.fromEntries(Object.entries({
+    start:"2026-12-30T13:01",end:"2026-12-30T13:02:30",hz:"14075000",
+    grid:"FN31",sent:"-07",received:"-14",
+  }).map(([key,value]) => [key,{value}]));
+  const calls = [];
+  const history = Object.assign(Object.create(History.prototype), {
+    invoke:async (command,args) => calls.push([command,args]),
+    target:{call:"K1ABC",mode:"FT4"},contact:{close(){}},refreshUploads(){},
+  });
+  for (const value of ["", "upload"]) {
+    await history.log({target:{elements:fields},submitter:{value},preventDefault(){}});
+  }
+  assert.deepEqual(calls.map(([command,args])=>[command,args.manual]),[
+    ["wsjtx_log_qso",false],["wsjtx_log_qso",true],
+  ]);
+  assert.deepEqual(calls[0][1].qso,{
+    dxCall:"K1ABC",mode:"FT4",dxGrid:"FN31",txFrequencyHz:14075000,
+    timeOn:"2026-12-30T13:01:00.000Z",timeOff:"2026-12-30T13:02:30.000Z",
+    reportSent:"-07",reportReceived:"-14",
+  });
+});
+
+test("QRZ history shows failure details and retries the saved contact without another UDP log", async t => {
+  const {History} = await import("../ui/history.js");
+  const element = () => ({
+    append(child) { this.child = child; },
+    replaceChildren(...children) { this.children = children; },
+  });
+  globalThis.document = { createElement:element };
+  t.after(() => { delete globalThis.document; });
+  const calls = [];
+  const row = {id:12, date:"20261230", time:"120045", band:"20M", state:"failed", reason:"Offline"};
+  const history = Object.assign(Object.create(History.prototype), {
+    call:"K1ABC", uploads:element(),
+    invoke:async (command,args) => {
+      calls.push([command,args]);
+      if (command === "qrz_history") return [row];
+      row.state = "uploaded";
+      row.reason = null;
+    },
+  });
+  t.after(() => clearTimeout(history.timer));
+  await history.refreshUploads();
+  const failed = history.uploads.children[0];
+  assert.equal(failed.textContent,"2026-12-30 12:00:45 UTC · 20M · failed · Offline");
+  await failed.child.onclick();
+  assert.match(history.uploads.children[0].textContent,/uploaded$/);
+  assert.deepEqual(calls,[
+    ["qrz_history",{call:"K1ABC"}],["retry_qrz_upload",{id:12}],["qrz_history",{call:"K1ABC"}],
+  ]);
+});

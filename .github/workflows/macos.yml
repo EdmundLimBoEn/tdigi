@@ -53,7 +53,7 @@ jobs:
         run: |
           export TDIGI_QRZ_TEST_SERVICE="systems.edmundlim.tdigi.qrz.test.$(uuidgen)"
           export TDIGI_QRZ_TEST_SECRET="$(uuidgen)"
-          cargo test --locked --release -p tdigi-app qrz::tests::isolated_secret_service_roundtrip -- --ignored --exact
+          cargo test --locked --release -p tdigi-core qrz::tests::isolated_secret_service_roundtrip -- --ignored --exact
       - name: Bundle app and disk image
         working-directory: crates/tdigi-app
         run: |

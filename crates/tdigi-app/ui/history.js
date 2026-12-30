@@ -29,7 +29,14 @@ function node(tag, text) {
 }
 
 export class History {
-  constructor(feed, scope) {
+  constructor(feed, scope, invoke) {
+    this.invoke = invoke;
+    this.uploads = node("div", "");
+    this.uploads.className = "qrz-contacts";
+    this.uploads.setAttribute("aria-live", "polite");
+    this.contact = el("log-contact");
+    el("contact-cancel").onclick = () => this.contact.close();
+    el("contact-form").onsubmit = event => this.log(event);
     this.feed = feed;
     this.scope = scope;
     this.hidden = new Set();
@@ -182,7 +189,89 @@ export class History {
       };
       list.append(button);
     }
-    this.inspector.append(list);
+    this.inspector.append(list, node("h2", "QRZ Logbook"), this.uploads);
+    if (this.call !== sender(record)) {
+      this.call = sender(record);
+      this.uploads.replaceChildren();
+      void this.refreshUploads();
+    }
+    const log = node("button", "Log completed QSO…");
+    log.onclick = () => this.openContact(record);
+    this.inspector.append(log);
     this.inspector.scrollTop = scroll;
+  }
+
+  async refreshUploads() {
+    clearTimeout(this.timer);
+    const call = this.call;
+    const request = this.request = Symbol();
+    try {
+      const rows = await this.invoke("qrz_history", {call});
+      if (request !== this.request) return;
+      this.uploads.replaceChildren(...rows.map(row => {
+        const date = row.date.replace(/(....)(..)(..)/, "$1-$2-$3");
+        const time = row.time.replace(/(..)(..)(..)/, "$1:$2:$3");
+        const item = node("p", date + " " + time + " UTC · " + row.band + " · " +
+          row.state + (row.reason ? " · " + row.reason : ""));
+        if (row.state === "failed") {
+          const retry = node("button", "Upload to QRZ");
+          retry.onclick = async () => {
+            clearTimeout(this.timer);
+            retry.disabled = true;
+            try {
+              await this.invoke("retry_qrz_upload", {id:row.id});
+            } catch {
+              // Refresh the persisted failure reason even if a retry fails.
+            }
+            await this.refreshUploads();
+          };
+          item.append(retry);
+        }
+        return item;
+      }));
+      if (rows.some(row => row.state !== "uploaded")) {
+        this.timer = setTimeout(() => this.refreshUploads(), 5000);
+      }
+    } catch {
+      if (request === this.request) this.uploads.textContent = "QRZ history unavailable.";
+    }
+  }
+
+  openContact(record) {
+    this.target = record;
+    const form = el("contact-form");
+    form.reset();
+    el("contact-summary").textContent = sender(record) + " · " + record.mode;
+    el("contact-error").textContent = "";
+    const start = new Date(record.slotUtc);
+    form.elements.start.value = start.toISOString().slice(0,19);
+    form.elements.end.value = new Date(Math.max(Date.now(), start.getTime())).toISOString().slice(0,19);
+    form.elements.hz.value = Math.round(absolute(record));
+    form.elements.grid.value = record.parsedMessage?.grid ?? "";
+    this.contact.showModal();
+  }
+
+  async log(event) {
+    event.preventDefault();
+    if (this.logging) return;
+    const fields = event.target.elements;
+    const utc = field => new Date(field.value + "Z").toISOString();
+    const qso = {
+      dxCall:sender(this.target), mode:this.target.mode, dxGrid:fields.grid.value.trim(),
+      txFrequencyHz:Number(fields.hz.value), timeOn:utc(fields.start), timeOff:utc(fields.end),
+      reportSent:fields.sent.value.trim(), reportReceived:fields.received.value.trim()
+    };
+    this.logging = true;
+    el("contact-cancel").disabled = true;
+    try {
+      await this.invoke("wsjtx_log_qso", {qso, manual:event.submitter?.value === "upload"});
+      this.contact.close();
+    } catch (error) {
+      el("contact-error").textContent = error.message || "Could not log contact.";
+    } finally {
+      this.logging = false;
+      el("contact-cancel").disabled = false;
+      void this.refreshUploads();
+    }
   }
 }

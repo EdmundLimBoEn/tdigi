@@ -14,7 +14,7 @@ export const highlightLabels = {
 
 const preferenceControls = [
   "my-call", "my-grid", "iaru-region", "station-antenna", "decode-depth", "audio-output", "ic705-enable", "ic705-output", "g90-method", "reporting-enabled",
-  "wsjtx-enabled", "wsjtx-host", "wsjtx-port", "wsjtx-client-id", "wsjtx-ttl",
+  "qrz-upload", "wsjtx-enabled", "wsjtx-host", "wsjtx-port", "wsjtx-client-id", "wsjtx-ttl",
   ...Object.keys(highlightLabels).flatMap(name => ["rule-", "fg-", "bg-"].map(prefix => prefix + name)),
   ...modeChoices.map((_, index) => "mode-visible-" + index),
   ...Object.keys(columnChoices).map(name => "column-" + name)
@@ -227,6 +227,7 @@ export class StationPreferences {
     }
     el("reporting-enabled").checked = reporting.psk_reporter.enabled;
     const udp = { ...WSJTX_DEFAULTS, ...(reporting.wsjtx_udp ?? {}) };
+    el("qrz-upload").checked = reporting.qrz_upload ?? false;
     el("wsjtx-enabled").checked = udp.enabled;
     set("wsjtx-host", udp.host);
     set("wsjtx-port", udp.port);
@@ -472,6 +473,7 @@ export class StationPreferences {
       port: value("wsjtx-port"), clientId: value("wsjtx-client-id"), ttl: value("wsjtx-ttl") });
     if (udpError) this.invalid(...udpError);
     next.reporting.wsjtx_udp = udp;
+    next.reporting.qrz_upload = el("qrz-upload").checked;
     return next;
   }
 

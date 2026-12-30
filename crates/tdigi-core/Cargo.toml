@@ -6,6 +6,11 @@ license.workspace = true
 
 [dependencies]
 tdigi-ic7760-iq = { path = "../tdigi-ic7760-iq" }
+keyring = { version = "=3.6.3", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
+reqwest = { version = "=0.13.5", default-features = false, features = ["blocking", "form", "rustls-no-provider"] }
+url = "2"
+zeroize = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
 soapysdr = { version = "=0.5.1", optional = true, default-features = false }
 soapysdr-sys = { version = "=0.8.1", optional = true }
 num-complex.workspace = true
@@ -41,3 +46,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 
 [build-dependencies]
 cc = "=1.12.0"
+
+[dev-dependencies]
+log = "0.4"

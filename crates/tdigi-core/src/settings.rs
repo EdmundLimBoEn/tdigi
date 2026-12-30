@@ -312,6 +312,8 @@ impl Default for HighlightSettings {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ReportingSettings {
+    #[serde(deserialize_with = "strict_bool")]
+    pub qrz_upload: bool,
     pub psk_reporter: PskReporterSettings,
     pub wsjtx_udp: WsjtxUdpSettings,
 }
@@ -870,6 +872,7 @@ impl Settings {
         if !owned {
             settings.reporting.psk_reporter.revoke();
             settings.reporting.wsjtx_udp.enabled = false;
+            settings.reporting.qrz_upload = false;
             settings.transmit = TransmitSettings::default();
             settings.decode.fallback_path = None;
             settings.imported_config = Some(std::path::absolute(path)?);
@@ -2241,6 +2244,7 @@ mod tests {
         for section in [
             "reporting: {psk_reporter: {enabled: VALUE, confirmed_call: K1ABC, confirmed_grid: FN42}}",
             "reporting: {wsjtx_udp: {enabled: VALUE}}",
+            "reporting: {qrz_upload: VALUE}",
             "transmit: {enabled: VALUE}",
             "transmit: {auto_sequence: VALUE}",
             "working_frequencies: [{region: 3, meters: 20, mode: FT8, dial_hz: 14074000, enabled: VALUE}]",

@@ -8,7 +8,6 @@ mod discovery;
 mod picker;
 #[cfg(any(test, target_os = "linux"))]
 mod pinch;
-mod qrz;
 mod qrz_state;
 #[cfg(all(test, unix))]
 #[path = "../../test-support/script.rs"]
@@ -28,6 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tdigi_core::qrz;
 use tdigi_core::wsjt_udp::broadcast as wsjtx_udp;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -591,11 +591,45 @@ async fn revoke_reporting(
 }
 
 #[tauri::command]
-fn wsjtx_log_qso(
+async fn test_qrz_key(key: Option<String>) -> Result<String, String> {
+    let key = key.map(zeroize::Zeroizing::new);
+    tauri::async_runtime::spawn_blocking(move || qrz::test_key(key.as_ref().map(|k| k.as_str())))
+        .await
+        .map_err(|_| QRZ_UNAVAILABLE.to_owned())?
+}
+
+#[tauri::command]
+async fn retry_qrz_upload(id: i64) -> Result<(), &'static str> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let queue = qrz::Outbox::open().map_err(|_| QRZ_UNAVAILABLE)?;
+        let mut client = qrz::Client::new().map_err(qrz::message)?;
+        queue
+            .send(&mut client, Some(id))
+            .map(|_| ())
+            .map_err(|_| QRZ_UNAVAILABLE)
+    })
+    .await
+    .map_err(|_| QRZ_UNAVAILABLE)?
+}
+
+#[tauri::command]
+async fn qrz_history(call: String) -> Result<Vec<qrz::Upload>, &'static str> {
+    tauri::async_runtime::spawn_blocking(move || qrz::Outbox::open()?.list(Some(&call)))
+        .await
+        .map_err(|_| QRZ_UNAVAILABLE)?
+        .map_err(|_| QRZ_UNAVAILABLE)
+}
+
+#[tauri::command]
+async fn wsjtx_log_qso(
     controller: State<'_, Controller>,
     qso: tdigi_core::wsjt_udp::logged::LoggedQso,
+    manual: Option<bool>,
 ) -> Result<(), CommandError> {
-    controller.log_qso(qso)
+    let controller = controller.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || controller.log_qso(qso, manual.unwrap_or(false)))
+        .await
+        .map_err(|_| CommandError::new("Worker", QRZ_UNAVAILABLE, None))?
 }
 
 #[tauri::command]
@@ -1201,6 +1235,24 @@ fn main() {
                 let path = app.path().app_config_dir()?.join("config.yaml");
                 app.state::<Controller>().configure_startup(path);
             }
+            if !smoke_mode {
+                let controller = app.state::<Controller>().inner().clone();
+                std::thread::spawn(move || {
+                    let mut worker = None;
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+                        if !controller.qrz_enabled() {
+                            continue;
+                        }
+                        if worker.is_none() {
+                            worker = qrz::Outbox::open().ok().zip(qrz::Client::new().ok());
+                        }
+                        if let Some((queue, client)) = &mut worker {
+                            let _ = queue.send(client, None);
+                        }
+                    }
+                });
+            }
             publish(
                 app.handle().clone(),
                 app.state::<Controller>().inner().clone(),
@@ -1237,6 +1289,9 @@ fn main() {
             apply_settings,
             revoke_reporting,
             wsjtx_log_qso,
+            test_qrz_key,
+            qrz_history,
+            retry_qrz_upload,
             reload_settings,
             view_ready,
             radio_manifests,

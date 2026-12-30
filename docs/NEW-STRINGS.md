@@ -1044,7 +1044,7 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | `qrz.save_key` | Save key |
 | `qrz.service_error` | QRZ service error. Try again later. |
 | `qrz.status_label` | Status |
-| `qrz.subscription_required` | A QRZ subscription with Logbook API access is required. |
+| `qrz.subscription_required` | QRZ may require a paid subscription for API access. |
 | `qrz.sync` | Sync logbook |
 | `qrz.unavailable` | QRZ unavailable. Try again later. |
 | `qrz.vuccGridNeeded` | New grid |
@@ -1502,3 +1502,31 @@ The command reuses the standard argument parser for missing or invalid values, t
 | `desktop.signal_details` | Freq (Hz) · Grid · Distance · Bearing | Station details. Frequency here is absolute. |
 | `desktop.history` | Heard in this session | Earlier messages for this sender, across modes. |
 | `desktop.history_item` | {time} {mode} {signal} dB | Select a retained decode. A dash means the decoder supplied no SNR. |
+
+## Completed QSO uploads
+
+| Key | English |
+| --- | --- |
+| `qrz.upload_completed` | Upload completed QSOs to QRZ Logbook |
+| `qrz.upload_help` | Queued uploads resume when enabled. Save your key separately. If the keychain is unavailable on Linux or macOS, TDIGI saves it in a private config file. |
+| `qrz.key_placeholder` | QRZ API key · paid access may be required |
+| `qrz.test_key` | Test key |
+| `qrz.book_status` | {owner} · {count} QSOs |
+| `qrz.file_key` | Key saved in private config file |
+| `qrz.queued` | queued |
+| `qrz.uploaded` | uploaded |
+| `qrz.failed` | failed · {reason} |
+| `qrz.history_unavailable` | QRZ history unavailable. |
+| `qrz.upload` | Upload to QRZ |
+| `qrz.station_required` | Set a station callsign and a valid band for QRZ. |
+| `contact.open` | Log completed QSO… |
+| `contact.title` | Log completed QSO |
+| `contact.confirm` | Confirm you worked this station. Check the UTC times and transmit frequency before logging. |
+| `contact.start` | Start (UTC) |
+| `contact.end` | End (UTC) |
+| `contact.frequency` | Transmit frequency (Hz) |
+| `contact.dx_grid` | DX grid |
+| `contact.sent` | Report sent |
+| `contact.received` | Report received |
+| `contact.log` | Log QSO |
+| `contact.error` | Could not log contact. |

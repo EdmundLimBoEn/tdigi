@@ -118,6 +118,24 @@
     <span id="sgt">SGT —</span><span id="utc">UTC —</span>
   </div>
 </footer>
+<dialog id="log-contact">
+  <form id="contact-form">
+    <header><h2>Log completed QSO</h2><button type="button" id="contact-cancel">Cancel</button></header>
+    <p id="contact-summary"></p>
+    <p>Confirm you worked this station. Check the UTC times and transmit frequency before logging.</p>
+    <label>Start (UTC)<input type="datetime-local" step="1" required name="start"></label>
+    <label>End (UTC)<input type="datetime-local" step="1" required name="end"></label>
+    <label>Transmit frequency (Hz)<input type="number" min="1" required name="hz"></label>
+    <label>DX grid<input name="grid" maxlength="8"></label>
+    <div class="fields">
+      <label>Report sent<input name="sent" required></label>
+      <label>Report received<input name="received" required></label>
+    </div>
+    <p id="contact-error" role="alert"></p>
+    <button type="submit">Log QSO</button>
+    <button type="submit" value="upload">Upload to QRZ</button>
+  </form>
+</dialog>
 <dialog id="drawer" aria-labelledby="settings-title">
   <div class="banner" id="swl-dialog">SWL MODE — RX ONLY, TX DISABLED</div><header><div><h2 id="settings-title">Receive settings</h2><p id="tx-stop-warning" role="alert"></p></div><button type="button" id="tx-stop-dialog" aria-keyshortcuts="Control+Alt+Shift+T" title="Stop transmitting (Ctrl+Alt+Shift+T). Not available on Linux Wayland.">Stop TX</button><button type="button" id="dismiss" aria-label="Close settings">×</button></header>
   <nav id="settings-tabs" role="tablist" aria-label="Settings">
@@ -355,6 +373,22 @@
       <button id="frequency-add" type="button">Add</button><button id="frequency-reset" type="button">Reset</button>
     </section>
     <section id="panel-reporting" role="tabpanel" aria-labelledby="tab-reporting" hidden>
+      <h3>QRZ Logbook</h3>
+      <p>QRZ may require a paid subscription for API access.</p>
+      <label class="check-label"><input type="checkbox" id="qrz-upload"> Upload completed QSOs to QRZ Logbook</label>
+      <p>Queued uploads resume when enabled. Save your key separately. If the keychain is unavailable on Linux or macOS, TDIGI saves it in a private config file.</p>
+      <label for="qrz-key">Logbook API key</label>
+      <!-- Keep an extra character so Save can detect an overlong key. -->
+      <input id="qrz-key" type="password" placeholder="QRZ API key · paid access may be required" autocomplete="off" spellcheck="false" maxlength="257">
+      <button type="button" id="qrz-test">Test key</button>
+      <button type="button" id="qrz-save">Save key</button>
+      <button type="button" id="qrz-delete">Delete key</button>
+      <button type="button" id="qrz-sync">Sync logbook</button>
+      <dl class="settings-status">
+        <dt>Status</dt><dd id="qrz-status">Loading…</dd>
+        <dt>Last sync</dt><dd id="qrz-last-sync">—</dd>
+      </dl>
+      <p id="qrz-error" role="status" hidden></p>
       <h3>PSK Reporter</h3>
       <p>Receiver call, grid, antenna (if supplied) and decoded sender data are sent to public PSK Reporter.</p>
       <label class="check-label"><input id="reporting-enabled" type="checkbox"> Enable PSK Reporter Spotting</label>
@@ -388,19 +422,6 @@
         <dt>Last send (UTC)</dt><dd id="wsjtx-last-send">—</dd>
         <dt>Last error</dt><dd id="wsjtx-error">—</dd>
       </dl>
-      <h3>QRZ Logbook</h3>
-      <p>A QRZ subscription with Logbook API access is required.</p>
-      <label for="qrz-key">Logbook API key</label>
-      <!-- Keep an extra character so Save can detect an overlong key. -->
-      <input id="qrz-key" type="password" autocomplete="off" spellcheck="false" maxlength="257">
-      <button type="button" id="qrz-save">Save key</button>
-      <button type="button" id="qrz-delete">Delete key</button>
-      <button type="button" id="qrz-sync">Sync logbook</button>
-      <dl class="settings-status">
-        <dt>Status</dt><dd id="qrz-status">Loading…</dd>
-        <dt>Last sync</dt><dd id="qrz-last-sync">—</dd>
-      </dl>
-      <p id="qrz-error" role="status" hidden></p>
     </section>
     <section id="panel-colors" role="tabpanel" aria-labelledby="tab-colors" hidden>
       <h3>Colors</h3>

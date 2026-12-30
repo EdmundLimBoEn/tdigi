@@ -43,12 +43,12 @@ impl Runtime {
         fetch: impl FnOnce(&str) -> Result<Vec<qrz::Record>, qrz::Error>,
     ) -> Result<Vec<qrz::Record>, &'static str> {
         let key = load_key()
-            .map_err(map_error)?
+            .map_err(qrz::message)?
             .ok_or("No key saved. Enter a QRZ API key.")?;
         self.begin_sync(Instant::now())?;
-        let records = fetch(&key).map_err(map_error)?;
+        let records = fetch(&key).map_err(qrz::message)?;
         // Keychain changes outside this profile do not take the QRZ lock.
-        if load_key().map_err(map_error)?.as_deref() != Some(&*key) {
+        if load_key().map_err(qrz::message)?.as_deref() != Some(&*key) {
             return Err(KEY_CHANGED);
         }
         Ok(records)
@@ -70,18 +70,8 @@ impl Runtime {
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     has_key: bool,
+    file_key: bool,
     last_sync: Option<String>,
-}
-
-fn map_error(error: qrz::Error) -> &'static str {
-    match error {
-        qrz::Error::Network => "QRZ connection failed. Check your network.",
-        qrz::Error::Authentication => "QRZ denied access. Check your API key.",
-        qrz::Error::Service => "QRZ service error. Try again later.",
-        qrz::Error::Malformed => INVALID_RESPONSE,
-        qrz::Error::Keychain => "Keychain unavailable. Unlock it and try again.",
-        qrz::Error::InvalidKey => "Invalid QRZ key. Check the key and try again.",
-    }
 }
 
 fn cache_path(app: &AppHandle) -> Result<PathBuf, &'static str> {
@@ -105,9 +95,13 @@ pub(crate) fn read_last_sync(path: &std::path::Path) -> Option<String> {
 }
 
 fn status(app: &AppHandle) -> Result<Status, &'static str> {
-    let has_key = qrz::load_key().map_err(map_error)?.is_some();
+    let has_key = qrz::load_key().map_err(qrz::message)?.is_some();
     let last_sync = read_last_sync(&cache_path(app)?);
-    Ok(Status { has_key, last_sync })
+    Ok(Status {
+        has_key,
+        last_sync,
+        file_key: qrz::file_key(),
+    })
 }
 
 fn clear_cache(app: &AppHandle) -> Result<(), &'static str> {
@@ -164,7 +158,7 @@ fn update_cache(
     file.as_file().sync_all().map_err(|_| CACHE_ERROR)?;
     {
         let mut data = awards.inner.lock().map_err(|_| CACHE_ERROR)?;
-        let qsos = records_to_qsos(records, |adif| {
+        let qsos = qrz::records_to_qsos(records, |adif| {
             tdigi_core::adif::parse_records(adif, &data.countries).map_err(|_| INVALID_RESPONSE)
         })?;
         check_timestamp_path(timestamp)?;
@@ -177,29 +171,6 @@ fn update_cache(
         .map_err(|_| CACHE_ERROR);
     notify();
     result
-}
-
-pub(crate) fn records_to_qsos(
-    records: Vec<qrz::Record>,
-    parse: impl FnOnce(&str) -> Result<Vec<tdigi_core::adif::AdifRecord>, &'static str>,
-) -> Result<Vec<tdigi_core::awards::Qso>, &'static str> {
-    let input: String = records.iter().map(|record| record.adif.as_str()).collect();
-    let parsed = parse(&input).map_err(|_| INVALID_RESPONSE)?;
-    if parsed.len() != records.len() {
-        return Err(INVALID_RESPONSE);
-    }
-    let mut qsos = Vec::with_capacity(records.len());
-    for (record, parsed) in records.into_iter().zip(parsed) {
-        if parsed.qrz_log_id != Some(record.logid) {
-            return Err(INVALID_RESPONSE);
-        }
-        let Some(mut qso) = parsed.into_contact() else {
-            continue;
-        };
-        qso.confirmed = record.confirmed;
-        qsos.push(qso);
-    }
-    Ok(qsos)
 }
 
 impl QrzService {
@@ -233,21 +204,21 @@ impl QrzService {
     }
 
     pub fn save(&self, app: &AppHandle, key: Zeroizing<String>) -> Result<Status, &'static str> {
-        qrz::validate_key(&key).map_err(map_error)?;
+        qrz::validate_key(&key).map_err(qrz::message)?;
         let _writer = self.writer(&cache_path(app)?)?;
-        let previous = qrz::load_key().map_err(map_error)?;
+        let previous = qrz::load_key().unwrap_or_default();
         if previous.as_deref().map(|value| value.as_str()) != Some(key.as_str()) {
             clear_cache(app)?;
         }
-        qrz::save_key(&key).map_err(map_error)?;
+        qrz::save_key(&key).map_err(qrz::message)?;
         status(app)
     }
 
     pub fn delete(&self, app: &AppHandle) -> Result<Status, &'static str> {
         let _writer = self.writer(&cache_path(app)?)?;
-        qrz::load_key().map_err(map_error)?;
+        qrz::load_key().map_err(qrz::message)?;
         clear_cache(app)?;
-        qrz::delete_key().map_err(map_error)?;
+        qrz::delete_key().map_err(qrz::message)?;
         status(app)
     }
 
@@ -268,6 +239,7 @@ impl QrzService {
         )?;
         Ok(Status {
             has_key: true,
+            file_key: qrz::file_key(),
             last_sync,
         })
     }
