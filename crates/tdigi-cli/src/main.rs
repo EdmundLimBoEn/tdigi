@@ -132,6 +132,12 @@ enum M1 {
 
 #[derive(Args)]
 struct DecoderOptions {
+    /// Save decodes and receive audio under DIR (default: Downloads/TDIGI Sessions)
+    #[arg(long, value_name = "DIR", num_args = 0..=1)]
+    record: Option<Option<PathBuf>>,
+    /// Include raw IQ (allow about 16 MB/s at 2.048 Msps)
+    #[arg(long, requires = "record")]
+    record_iq: bool,
     #[command(flatten)]
     wsjtx: wsjtx::Options,
     /// Append the slice name, dial frequency and signal frequency to digital decodes
@@ -1233,6 +1239,26 @@ fn run(cli: Cli, console: &Console) -> Result<()> {
 }
 
 fn receive(command: M1, console: &Console) -> Result<()> {
+    let mut recording = None;
+    let result = receive_inner(command, console, &mut recording);
+    if let Some(mut session) = recording {
+        session.stop()?;
+        if session.dropped() > 0 {
+            console.final_message(format_args!(
+                "Recording dropped {} writes",
+                session.dropped()
+            ));
+        }
+    }
+    result
+}
+
+fn receive_inner(
+    command: M1,
+    console: &Console,
+    recording: &mut Option<tdigi_core::recording::Recording>,
+) -> Result<()> {
+    use tdigi_core::recording::{Recording, default_root};
     let cancel = console.session_cancel();
     let decoder = match &command {
         M1::CheckJt9 { jt9 } => {
@@ -1255,6 +1281,12 @@ fn receive(command: M1, console: &Console) -> Result<()> {
         M1::Live(args) => &args.common.decoder,
         M1::ReplayWav(args) => &args.decoder,
     };
+    let root = decoder
+        .record
+        .clone()
+        .map(|path| path.map_or_else(default_root, Ok))
+        .transpose()?;
+    let raw = decoder.record_iq;
     let own_grid = decoder.own_grid.clone();
     let udp = decoder.wsjtx.config()?;
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
@@ -1300,8 +1332,25 @@ fn receive(command: M1, console: &Console) -> Result<()> {
         M1::ReplayWav(args) => {
             let slice = args.slice();
             let labels = receiver_status::Labels::new(std::slice::from_ref(&slice), show_receiver);
+            let session = args.session(console, &cancel, slice.clone())?;
+            if let Some(root) = root {
+                if raw {
+                    return Err("Raw IQ is unavailable for WAV input".into());
+                }
+                *recording = Some(Recording::open(
+                    &root,
+                    args.dial_hz,
+                    serde_json::json!({
+                        "type":"wav", "path":args.wav, "start_utc":args.start_utc,
+                        "dial_hz":args.dial_hz,"depth":args.decoder.depth.unwrap_or_default()
+                    }),
+                    &[slice],
+                    format.own_grid.clone(),
+                    false,
+                )?);
+            }
             return run_session(
-                args.session(console, &cancel, slice),
+                Ok(session),
                 &cancel,
                 "CAT",
                 SessionOutput {
@@ -1586,6 +1635,15 @@ fn receive(command: M1, console: &Console) -> Result<()> {
     if matches!(&config.source, Source::WebSdr { extra_slices, .. } if !extra_slices.is_empty()) {
         use tdigi_core::source::multi_kiwi::{MultiKiwiEvent, MultiKiwiSource};
         let source = MultiKiwiSource::from_runtime(&config)?;
+        if let Some(root) = root {
+            *recording = Some(Recording::start(
+                &root,
+                &config,
+                None,
+                format.own_grid.clone(),
+                raw,
+            )?);
+        }
         let mut labels = receiver_status::Labels::new(&[], show_receiver);
         for (id, plan) in source.plans().iter().enumerate() {
             labels.set_receiver(id, &plan.slices);
@@ -1671,7 +1729,26 @@ fn receive(command: M1, console: &Console) -> Result<()> {
         if let Some(reporting) = &reporting {
             reporting.start(source.as_ref(), requested_center, &cancel)?;
         }
-        Session::new_multi_cancellable(source, &config.slices, &jt9, config.depth, &cancel)
+        if raw && source.is_audio() {
+            return Err("Raw IQ is unavailable for audio input".into());
+        }
+        let radio = root.as_ref().map(|_| tdigi_core::recording::Radio {
+            center_hz: source.info().rf_center_hz,
+            rate_hz: source.info().rate_hz,
+            gain_db: source.gain_db(),
+        });
+        let session =
+            Session::new_multi_cancellable(source, &config.slices, &jt9, config.depth, &cancel)?;
+        if let Some(root) = root {
+            *recording = Some(Recording::start(
+                &root,
+                &config,
+                radio,
+                format.own_grid.clone(),
+                raw,
+            )?);
+        }
+        Ok(session)
     });
     run_session(
         session,
@@ -1826,6 +1903,9 @@ fn main() -> std::io::Result<ExitCode> {
             command: M1::Live(_) | M1::Replay(_) | M1::ReplayWav(_)
         }
     );
+    if receiving && let Ok(root) = tdigi_core::recording::default_root() {
+        let _ = tdigi_core::recording::recover(&root);
+    }
     let console = Console::new()?;
     let code = match run(cli, &console) {
         Ok(()) => ExitCode::SUCCESS,

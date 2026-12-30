@@ -620,3 +620,205 @@ fn replay_wav_udp_marks_the_decode_as_off_air_and_closes() {
     }
     assert_eq!(decoded, ["CQ K2ABC FN31"]);
 }
+
+fn session_dir(root: &Path) -> std::path::PathBuf {
+    std::fs::read_dir(root)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+}
+
+#[test]
+fn record_ft4_and_decode_the_saved_audio() {
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("input.wav");
+    let root = tmp.path().join("sessions");
+    write_ft4(&input, 12_000);
+    let out = wav_cli(&input, support::START, "ft4")
+        .args(["--own-grid", "OJ11", "--record"])
+        .arg(&root)
+        .arg("--jt9")
+        .arg(support::executable("TDIGI_JT9", "jt9"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out);
+    let dir = session_dir(&root);
+    let log = std::fs::read_to_string(dir.join("ALL.TXT")).unwrap();
+    let fields = log.split_whitespace().collect::<Vec<_>>();
+    assert_eq!(&fields[..4], ["261204_120000", "14.080000", "Rx", "FT4"]);
+    assert_eq!(&fields[7..], ["CQ", "K2ABC", "FN31"]);
+    let csv = std::fs::read_to_string(dir.join("decodes.csv")).unwrap();
+    let row = csv.lines().nth(1).unwrap().split(',').collect::<Vec<_>>();
+    assert_eq!(&row[..2], [support::START, "FT4"]);
+    assert!(row[2].parse::<u32>().unwrap().abs_diff(14_081_500) <= 4);
+    assert_eq!(
+        &row[5..],
+        [
+            "\"CQ K2ABC FN31\"",
+            "K2ABC",
+            "FN31",
+            "\"United States\"",
+            "15217"
+        ]
+    );
+    let meta: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("session.json")).unwrap()).unwrap();
+    assert_eq!(meta["source"]["type"], "wav");
+    assert_eq!(meta["audio_start_utc"]["ft4"], support::START);
+    assert_eq!(meta["audio_dial_hz"]["ft4"], 14_080_000);
+    assert_eq!(meta["receive_plan"][0]["mode"], "FT4");
+    assert_eq!(meta["dropped_writes"], 0);
+    for key in ["start_utc", "end_utc"] {
+        time::OffsetDateTime::parse(
+            meta[key].as_str().unwrap(),
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap();
+    }
+    let path = dir.join(meta["audio"]["ft4"].as_str().unwrap());
+    let wav = WavReader::open(&path).unwrap();
+    assert_eq!(wav.spec().sample_rate, 12000);
+    assert_eq!(wav.duration(), 90000);
+    let replay = wav_cli(&path, support::START, "ft4")
+        .arg("--jt9")
+        .arg(support::executable("TDIGI_JT9", "jt9"))
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&replay.stdout).contains("CQ K2ABC FN31"),
+        "{replay:?}"
+    );
+    assert!(!dir.join("iq-1.sigmf-data").exists());
+}
+
+#[test]
+fn killed_capture_recovers_uncheckpointed_audio_on_restart() {
+    use std::{
+        fs, thread,
+        time::{Duration, Instant},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("sessions");
+    fs::create_dir(&root).unwrap();
+    let input = tmp.path().join("long.wav");
+    let mut writer = WavWriter::create(
+        &input,
+        WavSpec {
+            channels: 1,
+            sample_rate: 12000,
+            bits_per_sample: 16,
+            sample_format: SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for sample in ft4_pcm().into_iter().cycle().take(90_000 * 40) {
+        writer.write_sample(sample).unwrap();
+    }
+    writer.finalize().unwrap();
+    let mut child = wav_cli(&input, support::START, "ft4")
+        .arg("--record")
+        .arg(&root)
+        .arg("--jt9")
+        .arg(support::executable("TDIGI_JT9", "jt9"))
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let dir = loop {
+        if let Some(Ok(entry)) = fs::read_dir(&root).unwrap().next() {
+            let dir = entry.path();
+            if fs::read_to_string(dir.join("decodes.csv"))
+                .is_ok_and(|s| s.contains("CQ K2ABC FN31"))
+            {
+                break dir;
+            }
+        }
+        if start.elapsed() > Duration::from_secs(30) || child.try_wait().unwrap().is_some() {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("No decode before timeout or process exit");
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    tdigi_core::recording::recover(&root).unwrap();
+    assert!(dir.join(".recording").exists());
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let path = dir.join("audio-1.wav");
+    let len = fs::metadata(&path).unwrap().len();
+    assert!(len >= 180044);
+    let retry = wav_cli(Path::new(FT4_WAV), support::START, "ft4")
+        .arg("--record")
+        .arg(&root)
+        .arg("--jt9")
+        .arg(support::executable("TDIGI_JT9", "jt9"))
+        .output()
+        .unwrap();
+    assert!(retry.status.success(), "{retry:?}");
+    assert_eq!(
+        u64::from(WavReader::open(path).unwrap().duration()),
+        (len - 44) / 2
+    );
+    let meta: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("session.json")).unwrap()).unwrap();
+    assert_eq!(meta["interrupted"], true);
+    assert!(meta["end_utc"].is_string());
+    assert!(!dir.join(".recording").exists());
+    assert!(
+        fs::read_to_string(dir.join("ALL.TXT"))
+            .unwrap()
+            .contains("CQ K2ABC FN31")
+    );
+}
+
+#[test]
+fn iq_requires_opt_in_and_preserves_signed_complex_samples() {
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("tone.cf32");
+    let pair = [0.25f32, -0.5f32]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect::<Vec<_>>();
+    std::fs::write(&input, pair.repeat(12_000)).unwrap();
+    for raw in [false, true] {
+        let root = tmp.path().join(raw.to_string());
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tdigi"));
+        command
+            .args(["m1", "replay", "--iq"])
+            .arg(&input)
+            .args([
+                "--format",
+                "cf32le",
+                "--rate",
+                "12000",
+                "--center",
+                "14074000",
+                "--offset",
+                "0",
+                "--start-utc",
+                support::START,
+                "--jt9",
+            ])
+            .arg(support::executable("TDIGI_JT9", "jt9"))
+            .arg("--record")
+            .arg(&root);
+        if raw {
+            command.arg("--record-iq");
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let dir = session_dir(&root);
+        let data = dir.join("iq-1.sigmf-data");
+        assert_eq!(data.exists(), raw);
+        if raw {
+            assert_eq!(std::fs::read(data).unwrap(), [0, 32, 0, 192].repeat(12_000));
+            let meta: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(dir.join("iq-1.sigmf-meta")).unwrap())
+                    .unwrap();
+            assert_eq!(meta["global"]["core:datatype"], "ci16_le");
+            assert_eq!(meta["global"]["core:sample_rate"], 12000);
+            assert_eq!(meta["captures"][0]["core:frequency"], 14074000);
+        }
+    }
+}

@@ -184,7 +184,40 @@ async function flushBand() {
   updateControls();
 }
 
+let recording = false, recordBusy = false;
+async function updateRecording(enabled = null) {
+  if (recordBusy) return;
+  recordBusy = true;
+  el("record").disabled = true;
+  try {
+    const status = await invoke("recording", { enabled, raw: el("record-iq").checked });
+    recording = Boolean(status);
+    el("record").setAttribute("aria-pressed", String(recording));
+    text("record", recording ? "Stop recording" : "Record");
+    el("record-time").hidden = !recording;
+    if (status) {
+      const [seconds, dropped] = status;
+      const elapsed = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+        .map(n => String(n).padStart(2, "0")).join(":");
+      text("record-time", "● " + elapsed + (dropped ? " · " + dropped + " dropped" : ""));
+      if (enabled) el("record-iq").checked = false;
+    }
+  } catch (error) {
+    text("record-error", "Recording failed: " + error);
+  } finally {
+    recordBusy = false;
+    el("record").disabled = state?.phase !== "running" && !recording;
+  }
+}
+el("record").onclick = () => {
+  text("record-error", "");
+  void updateRecording(!recording);
+};
+setInterval(() => { if (recording) void updateRecording(); }, 1000);
+void updateRecording();
+
 function updateControls() {
+  el("record").disabled = recordBusy || (!recording && state?.phase !== "running");
   const receiving = state && active(state);
   el("start").disabled = !state?.requested || receiving || commandPending || drawer.busy;
   el("stop").disabled = !receiving || state.phase === "stopping" || commandPending;

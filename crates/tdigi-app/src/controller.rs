@@ -807,7 +807,11 @@ enum Input {
 }
 
 #[derive(Clone, Default)]
-pub struct Controller(Arc<Mutex<Inner>>, Arc<Condvar>);
+pub struct Controller(
+    Arc<Mutex<Inner>>,
+    Arc<Condvar>,
+    Arc<Mutex<Option<tdigi_core::recording::Recording>>>,
+);
 
 pub struct Updates {
     pub status: Status,
@@ -1217,7 +1221,60 @@ impl Controller {
                 ..Inner::default()
             })),
             Arc::default(),
+            Arc::default(),
         )
+    }
+
+    pub fn recording(
+        &self,
+        enabled: Option<bool>,
+        raw: bool,
+    ) -> tdigi_core::Result<Option<(u64, u64)>> {
+        use tdigi_core::recording::{Recording, default_root};
+        let mut active = self.2.lock().unwrap();
+        if (enabled == Some(false) || active.as_ref().is_some_and(Recording::failed))
+            && let Some(mut session) = active.take()
+        {
+            session.stop()?;
+        }
+        if enabled == Some(true) && active.is_none() {
+            let (config, radio, grid) = {
+                let inner = self.0.lock().unwrap();
+                if inner.state.phase != Phase::Running {
+                    return Err("Start receive before recording".into());
+                }
+                let config = inner
+                    .applied
+                    .as_ref()
+                    .ok_or("No active receive plan")?
+                    .config
+                    .clone();
+                if raw && config.source.requires_zero_offset() {
+                    return Err("Raw IQ is unavailable for audio input".into());
+                }
+                let radio =
+                    inner
+                        .state
+                        .effective
+                        .as_ref()
+                        .map(|active| tdigi_core::recording::Radio {
+                            center_hz: active.center_hz,
+                            rate_hz: active.rate_hz,
+                            gain_db: active.gain_db,
+                        });
+                (config, radio, inner.settings.station.grid.clone())
+            };
+            *active = Some(Recording::start(
+                &default_root()?,
+                &config,
+                radio,
+                grid,
+                raw,
+            )?);
+        }
+        Ok(active
+            .as_ref()
+            .map(|r| (r.started.elapsed().as_secs(), r.dropped())))
     }
 
     pub fn with_replay_verification(self, enabled: bool) -> Self {
@@ -2049,6 +2106,8 @@ impl Controller {
             let result = worker.join().unwrap_or_else(|_| {
                 Err(CommandError::new("Worker", "Receive worker panicked", None))
             });
+            let mut active = controller.2.lock().unwrap();
+            let recording_error = active.take().and_then(|mut session| session.stop().err());
             let mut inner = controller.0.lock().unwrap();
             if inner.state.session_id != generation {
                 return;
@@ -2083,6 +2142,9 @@ impl Controller {
                     }
                     state.last_error = Some(error);
                 }
+            }
+            if let Some(error) = recording_error {
+                inner.state.last_error = Some(CommandError::new("Recording", error, None));
             }
             for status in inner.state.kiwi_slices.values_mut() {
                 status.phase = ConnectionPhase::Stopped;

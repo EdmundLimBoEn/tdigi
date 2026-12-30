@@ -1047,7 +1047,28 @@ fn close_after_receive(app: AppHandle, controller: Controller) {
     });
 }
 
+#[tauri::command]
+async fn recording(
+    controller: State<'_, Controller>,
+    enabled: Option<bool>,
+    raw: bool,
+) -> Result<Option<(u64, u64)>, String> {
+    let controller = controller.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        controller
+            .recording(enabled, raw)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn main() {
+    if let Ok(root) = tdigi_core::recording::default_root()
+        && let Err(e) = tdigi_core::recording::recover(&root)
+    {
+        eprintln!("Recording recovery failed: {e}");
+    }
     let args = Args::parse();
     if args.soapy_diagnostics {
         let (report, healthy) = picker::soapy_report();
@@ -1155,6 +1176,7 @@ fn main() {
             awards::import_adif,
             awards::import_country_files,
             get_state,
+            recording,
             tx_status,
             tx_stop,
             tx_send,

@@ -486,6 +486,9 @@ impl EventSender<'_> {
     }
 
     fn send(&self, event: SessionEvent) -> Result<()> {
+        if let SessionEvent::Decode(record) | SessionEvent::DecodeInEpoch { record, .. } = &event {
+            crate::recording::decode(record);
+        }
         self.publish(DeliveryItem::Event(event))
     }
 
@@ -502,6 +505,9 @@ impl EventSender<'_> {
             }
         }
         if self.live.is_some() {
+            for record in &records {
+                crate::recording::digital(record);
+            }
             self.publish(DeliveryItem::Digital {
                 slice,
                 context,
@@ -734,6 +740,7 @@ fn continuous_worker(
 }
 
 struct SliceCapture {
+    origin: time::OffsetDateTime,
     name: String,
     dial_hz: i64,
     footprint: RfFootprint,
@@ -791,6 +798,7 @@ impl SliceCapture {
     }
 
     fn reanchor(&mut self, info: SourceInfo, lower: bool, is_audio: bool) -> Result<()> {
+        self.origin = info.start_utc;
         self.offset_hz = self.dial_hz - info.rf_center_hz;
         self.segment += 1;
         if self.paused.is_some() {
@@ -810,6 +818,7 @@ impl SliceCapture {
         cancel: &Cancel,
         progress: &SessionProgress,
     ) -> Result<Vec<Slot>> {
+        crate::recording::audio(&self.name, self.origin, self.dial_hz, &audio);
         match &mut self.capture_decoder {
             CaptureDecoder::Slotted(framer) => framer.push(audio),
             CaptureDecoder::Continuous(anchor) => {
@@ -1130,6 +1139,7 @@ impl Session {
                 let mut slice = UsbSlice::for_sideband(info.rate_hz, config.offset_hz, lower)?;
                 Ok((
                     SliceCapture {
+                        origin: info.start_utc,
                         name: config.name.clone(),
                         dial_hz: dial,
                         footprint,
@@ -1813,6 +1823,9 @@ impl Session {
                                 spectrum.push(&block.samples, |row| observer(info, Some(row)));
                             }
                             let block = Arc::new(block);
+                            if !source.is_audio() {
+                                crate::recording::iq(&slices[0].name, source.info(), &block);
+                            }
                             if source.has_spectrum()
                                 && let Some(monitor) = monitor.as_mut()
                             {
