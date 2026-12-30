@@ -1,7 +1,8 @@
 name: desktop
 on:
   push:
-    branches: [main]
+    branches: [main, release/v0.1.0-field.1]
+  workflow_dispatch:
   pull_request:
 concurrency:
   group: desktop-${{ github.event.pull_request.number || github.ref }}
@@ -228,6 +229,54 @@ jobs:
       - name: Verify silent install, real webview, bundled decoder and missing DLL mutation
         shell: pwsh
         run: ./packaging/windows/check-installed.ps1
+      - name: Build portable zip and launch-check it
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $install = Join-Path $env:RUNNER_TEMP 'TDIGI test install'
+          $stage = Join-Path $env:RUNNER_TEMP 'portable-stage/TDIGI'
+          New-Item -ItemType Directory -Path (Split-Path $stage) -Force | Out-Null
+          Copy-Item -LiteralPath $install -Destination $stage -Recurse
+          Remove-Item -LiteralPath (Join-Path $stage 'uninstall.exe') -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path dist/windows -Force | Out-Null
+          $zip = (Join-Path (Resolve-Path dist/windows) 'TDIGI_0.1.0_x64_portable.zip')
+          Compress-Archive -Path $stage -DestinationPath $zip
+          $check = New-Item -ItemType Directory -Path dist/windows-check -Force
+          $root = Join-Path $env:RUNNER_TEMP 'portable-unzip'
+          Expand-Archive $zip $root
+          $root = Join-Path $root 'TDIGI'
+          Get-ChildItem $root -Recurse -File | ForEach-Object { "{0,12}  {1}" -f $_.Length, [IO.Path]::GetRelativePath($root, $_.FullName) } | Tee-Object "$check/portable-listing.txt"
+          foreach ($f in 'tdigi-desktop.exe', 'tdigi.exe', 'decoders/ws/jt9.exe', 'soapy/bin/SoapySDR.dll') {
+            if (-not (Test-Path (Join-Path $root $f))) { throw "portable zip missing $f" }
+          }
+          $buildPath = $env:Path
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+          & "$root/tdigi-desktop.exe" --soapy-diagnostics *> "$check/soapy-diagnostics.txt"
+          $diag = $LASTEXITCODE
+          Get-Content "$check/soapy-diagnostics.txt"
+          if ($diag -ne 0) { throw "portable --soapy-diagnostics exited $diag" }
+          $p = Start-Process -FilePath "$root/tdigi-desktop.exe" -WorkingDirectory $root -PassThru -RedirectStandardOutput "$check/launch-stdout.txt" -RedirectStandardError "$check/launch-stderr.txt"
+          $env:Path = $buildPath
+          $window = $false
+          for ($i = 0; $i -lt 150; $i++) { Start-Sleep -Milliseconds 100; $p.Refresh(); if ($p.HasExited) { break }; if ($p.MainWindowHandle -ne 0) { $window = $true } }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("$check/portable-launch.png")
+          $p.Refresh()
+          if ($p.HasExited) {
+            "exited code=$($p.ExitCode) window=$window" | Tee-Object "$check/launch-result.txt"
+            if ($p.ExitCode -ne 0) { throw "portable app exited $($p.ExitCode)" }
+          } else {
+            "running after 15s window=$window title='$($p.MainWindowTitle)'" | Tee-Object "$check/launch-result.txt"
+            Stop-Process -Id $p.Id -Force
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tdigi-windows-portable-check
+          path: dist/windows-check/*
       - uses: actions/upload-artifact@v4
         with:
           name: tdigi-windows-x86_64

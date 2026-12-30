@@ -1,5 +1,7 @@
 name: macOS
 on:
+  push:
+    branches: [release/v0.1.0-field.1]
   pull_request:
   workflow_dispatch:
 permissions:
