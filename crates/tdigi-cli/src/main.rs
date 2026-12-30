@@ -56,7 +56,17 @@ mod psk_reporter;
 mod radio;
 
 #[derive(Subcommand)]
+enum Probe {
+    /// Receive Main I/Q from the RF deck for five seconds
+    #[command(name = "ic7760-iq")]
+    Ic7760Iq,
+}
+
+#[derive(Subcommand)]
 enum Command {
+    /// Inspect receiver hardware without transmitting
+    #[command(subcommand)]
+    Probe(Probe),
     /// Report the native SoapySDR runtime, plugins and receivers.
     #[cfg(feature = "soapy")]
     #[command(long_flag = "soapy-diagnostics")]
@@ -1189,6 +1199,11 @@ fn open_receiver(
 
 fn run(cli: Cli, console: &Console) -> Result<()> {
     let command = match cli.command {
+        Command::Probe(Probe::Ic7760Iq) => {
+            console.install_interrupt_handler()?;
+            let cancel = console.session_cancel();
+            return tdigi_ic7760_iq::probe(&mut std::io::stdout().lock(), || cancel.is_cancelled());
+        }
         Command::OpenhpsdrTx {
             settings,
             message,

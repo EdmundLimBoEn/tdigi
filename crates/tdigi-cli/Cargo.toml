@@ -10,6 +10,7 @@ name = "tdigi"
 path = "src/main.rs"
 
 [dependencies]
+tdigi-ic7760-iq = { path = "../tdigi-ic7760-iq" }
 tdigi-core = { path = "../tdigi-core", features = ["audio-input"] }
 clap = { version = "4.6", features = ["derive"] }
 hound.workspace = true
