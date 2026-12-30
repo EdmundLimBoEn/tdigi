@@ -157,6 +157,28 @@ impl LoggedQso {
     /// Call `validate` before dispatch. An unrepresentable date returns an
     /// empty payload, which the datagram encoder rejects.
     pub fn adif(&self, program_version: &str) -> String {
+        let mut out = adif::header("TDIGI", program_version);
+        let record = self.record(&self.operator_call);
+        if record.is_empty() {
+            return record;
+        }
+        out.push_str(&record);
+        out
+    }
+
+    pub fn qrz_record(&self) -> crate::Result<String> {
+        self.validate()?;
+        if self.my_call.trim().is_empty() || adif::band_from_hz(self.tx_frequency_hz).is_none() {
+            return Err("Set a station callsign and a valid band for QRZ.".into());
+        }
+        Ok(self.record(if self.operator_call.trim().is_empty() {
+            &self.my_call
+        } else {
+            &self.operator_call
+        }))
+    }
+
+    fn record(&self, operator: &str) -> String {
         let date = format_description!("[year][month][day]");
         let clock = format_description!("[hour][minute][second]");
         let Some((on, off)) = self.utc_times() else {
@@ -170,7 +192,7 @@ impl LoggedQso {
             self.tx_frequency_hz % 1_000_000
         );
         let band = adif::band_from_hz(self.tx_frequency_hz).unwrap_or("");
-        let mut out = adif::header("TDIGI", program_version);
+        let mut out = String::new();
         for (name, value) in [
             ("call", self.dx_call.trim()),
             ("gridsquare", self.dx_grid.trim()),
@@ -189,7 +211,7 @@ impl LoggedQso {
             ("tx_pwr", &self.tx_power),
             ("comment", &self.comments),
             ("name", &self.name),
-            ("operator", self.operator_call.trim()),
+            ("operator", operator.trim()),
             ("stx_string", &self.exchange_sent),
             ("srx_string", &self.exchange_received),
             ("prop_mode", &self.propagation_mode),
@@ -258,6 +280,24 @@ mod tests {
         assert!(adif.contains("<qso_date:8>19300101 <time_on:6>003000"));
         assert!(adif.contains("<qso_date_off:8>99991231 <time_off:6>235959"));
         assert!(encode("TDIGI", &contact.message()).is_ok());
+    }
+
+    #[test]
+    fn qrz_records_are_exact() {
+        for (mode, tags) in [
+            (Mode::Ft8, "<mode:3>FT8"),
+            (Mode::Ft4, "<mode:4>MFSK <submode:3>FT4"),
+        ] {
+            assert_eq!(
+                qso(mode).qrz_record().unwrap(),
+                format!(
+                    "<call:6>JA1ABC <gridsquare:4>PM95 {tags} <rst_sent:3>-08 <rst_rcvd:3>-12 \
+                 <qso_date:8>20261213 <time_on:6>040000 <qso_date_off:8>20261213 <time_off:6>040130 \
+                 <band:3>20m <freq:9>14.075512 <station_callsign:5>K0EDL <my_gridsquare:6>OJ11xi \
+                 <tx_pwr:3>100 <comment:4>Zoë <operator:5>K0EDL <eor>"
+                )
+            );
+        }
     }
 
     #[test]

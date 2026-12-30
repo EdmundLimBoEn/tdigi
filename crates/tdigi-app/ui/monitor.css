@@ -288,3 +288,8 @@ label[for=websdr-opt-in] { display:flex;align-items:center;gap:8px; }
   #bands button { padding-inline: 5px; }
   .toolbar:has(#record[aria-pressed="true"]) #start { display: none; }
 }
+
+#qrz-key { margin-bottom: 10px; }
+#contact-form .fields { margin-bottom: 16px; }
+#contact-error { overflow-wrap: anywhere; }
+#inspector .qrz-contacts p { overflow-wrap: anywhere; font-size: 12px; margin-bottom: 6px; }

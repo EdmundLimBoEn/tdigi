@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod output;
+mod qrz;
 
 mod tci;
 mod wsjtx;
@@ -57,6 +58,18 @@ mod radio;
 
 #[derive(Subcommand)]
 enum Command {
+    /// Manage QRZ Logbook uploads.
+    Qrz {
+        #[command(subcommand)]
+        command: qrz::Command,
+    },
+    /// Append a completed LoggedQso JSON contact to a local ADIF log.
+    LogQso {
+        #[arg(long)]
+        settings: PathBuf,
+        contact: PathBuf,
+        logbook: PathBuf,
+    },
     /// Report the native SoapySDR runtime, plugins and receivers.
     #[cfg(feature = "soapy")]
     #[command(long_flag = "soapy-diagnostics")]
@@ -1189,6 +1202,12 @@ fn open_receiver(
 
 fn run(cli: Cli, console: &Console) -> Result<()> {
     let command = match cli.command {
+        Command::Qrz { command } => return qrz::run(command),
+        Command::LogQso {
+            settings,
+            contact,
+            logbook,
+        } => return qrz::log(settings, contact, logbook),
         Command::OpenhpsdrTx {
             settings,
             message,

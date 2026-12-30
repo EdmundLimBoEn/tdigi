@@ -11,7 +11,7 @@ import time
 
 def run_test(name, env):
     subprocess.run([
-        "cargo", "test", "--locked", "-p", "tdigi-app", f"qrz::tests::{name}",
+        "cargo", "test", "--locked", "-p", "tdigi-core", f"qrz::tests::{name}",
         "--", "--ignored", "--exact",
     ], env=env, check=True)
 

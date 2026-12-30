@@ -1396,11 +1396,17 @@ impl Controller {
         self.0.lock().unwrap().callsigns.clone()
     }
 
+    pub fn qrz_enabled(&self) -> bool {
+        let inner = self.0.lock().unwrap();
+        !inner.closing && inner.settings.reporting.qrz_upload
+    }
+
     /// Announce a logged contact to WSJT-X UDP listeners (types 5 and 12).
     /// Blank My Call / My Grid are filled from Station Details.
     pub fn log_qso(
         &self,
         mut qso: tdigi_core::wsjt_udp::logged::LoggedQso,
+        manual: bool,
     ) -> Result<(), CommandError> {
         let inner = self.0.lock().unwrap();
         if qso.my_call.trim().is_empty() {
@@ -1414,10 +1420,21 @@ impl Controller {
             .map_err(|e| CommandError::new("Config", e, Some("qso")))?;
         inner.callsigns.remember(&qso.dx_call);
         inner.callsigns.remember(&qso.my_call);
-        inner
-            .wsjtx
-            .log_qso(qso)
-            .map_err(|e| CommandError::new("Config", e, Some("wsjtx_udp")))
+        let upload = manual || inner.settings.reporting.qrz_upload;
+        let announce = if inner.settings.reporting.wsjtx_udp.enabled || !upload {
+            inner
+                .wsjtx
+                .log_qso(qso.clone())
+                .map_err(|e| CommandError::new("Config", e, Some("wsjtx_udp")))
+        } else {
+            Ok(())
+        };
+        drop(inner);
+        if upload {
+            tdigi_core::qrz::Outbox::log(&qso, manual)
+                .map_err(|e| CommandError::new("Config", e, Some("qrz")))?;
+        }
+        announce
     }
 
     pub fn revoke_reporting(&self) -> Result<(), CommandError> {
