@@ -251,8 +251,9 @@ jobs:
           }
           $buildPath = $env:Path
           $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
-          & "$root/tdigi-desktop.exe" --soapy-diagnostics *> "$check/soapy-diagnostics.txt"
-          $diag = $LASTEXITCODE
+          # GUI-subsystem exe: PowerShell's call operator doesn't wait or set LASTEXITCODE.
+          $d = Start-Process -FilePath "$root/tdigi-desktop.exe" -ArgumentList '--soapy-diagnostics' -Wait -PassThru -NoNewWindow -RedirectStandardOutput "$check/soapy-diagnostics.txt" -RedirectStandardError "$check/soapy-diagnostics-stderr.txt"
+          $diag = $d.ExitCode
           Get-Content "$check/soapy-diagnostics.txt"
           if ($diag -ne 0) { throw "portable --soapy-diagnostics exited $diag" }
           $p = Start-Process -FilePath "$root/tdigi-desktop.exe" -WorkingDirectory $root -PassThru -RedirectStandardOutput "$check/launch-stdout.txt" -RedirectStandardError "$check/launch-stderr.txt"
