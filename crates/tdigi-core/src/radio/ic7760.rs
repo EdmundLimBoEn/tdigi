@@ -56,6 +56,7 @@ pub struct RadioAudioSource {
     frequency_hz: u64,
     next_check: Option<Instant>,
     ptt_kind: PttKind,
+    pub(super) scope: Option<scope::AudioScope>,
 }
 
 #[cfg(feature = "audio-input")]
@@ -74,6 +75,7 @@ impl RadioAudioSource {
             frequency_hz,
             next_check: None,
             ptt_kind,
+            scope: None,
         }
     }
 }
@@ -92,7 +94,27 @@ impl crate::source::IqSource for RadioAudioSource {
     fn capture_losses(&self) -> Vec<crate::CaptureLoss> {
         self.audio.capture_losses()
     }
+    fn radio_scope(&self) -> Option<scope::ScopeDisplay> {
+        self.scope.as_ref().map(|s| s.display.clone())
+    }
+    fn tracks_dial(&self) -> bool {
+        self.scope.is_some()
+    }
+    fn poll_dial(&mut self) -> Result<Option<crate::radio::RetuneOutcome>> {
+        let Some(scope) = self.scope.as_mut() else {
+            return Ok(None);
+        };
+        let Some(hz) = scope.poll(&self.receiver, self.frequency_hz)? else {
+            return Ok(None);
+        };
+        self.frequency_hz = hz;
+        self.next_check = None;
+        Ok(Some(self.audio.follow_verified_dial(hz as i64)))
+    }
     fn ptt_provider(&self) -> Option<Arc<dyn PttProvider>> {
+        if self.scope.is_some() {
+            return None;
+        }
         Some(Arc::new(Ic7760PttProvider {
             radio: self.radio.clone(),
             kind: self.ptt_kind,
@@ -201,7 +223,8 @@ pub(super) fn open_audio_radio(
     port: String,
     baud: u32,
     address: u8,
-    mappings: &[(ReceiverId, usize, i64)],
+    mappings: &mut [(ReceiverId, usize, i64)],
+    radio_scope: bool,
     cancel: &crate::Cancel,
 ) -> Result<Ic7760<SerialTransport>> {
     use super::audio_input::Startup;
@@ -213,22 +236,27 @@ pub(super) fn open_audio_radio(
     startup.check()?;
     let worker_startup = startup.clone();
     let stop = cancel.clone();
-    let mappings = mappings.to_vec();
+    let mut requested = mappings.to_vec();
     let open = move || -> Result<_> {
         let opening = worker_startup
             .reserve_serial(&port)
             .map_err(|_| CONTROL_ERROR)?;
         worker_startup.check()?;
-        let serial = SerialTransport::open_port(&port, baud).map_err(|_| CONTROL_ERROR)?;
+        let serial = SerialTransport::open_port_with_lines(&port, baud, !radio_scope)
+            .map_err(|_| CONTROL_ERROR)?;
         let mut radio = Ic7760::new(serial, address);
-        let result = prepare_audio_receivers(&mut radio, &mappings, &stop);
+        // Scope clicks can leave the VFO on a different dial across sessions.
+        if radio_scope && !stop.is_cancelled() {
+            requested[0].2 = radio.frequency(&requested[0].0)? as i64;
+        }
+        let result = prepare_audio_receivers(&mut radio, &requested, &stop);
         // A retry that was already waiting cannot assume a timed-out
         // transaction is now safe to repeat.
         if !radio.bus.is_ready() {
             opening.fail_waiters();
         }
         result?;
-        Ok((radio, opening))
+        Ok((radio, opening, requested))
     };
     let (tx, rx) = mpsc::sync_channel(1);
     thread::Builder::new()
@@ -238,7 +266,10 @@ pub(super) fn open_audio_radio(
         })
         .map_err(|_| CONTROL_ERROR)?;
     // On cancellation, drop the serial handle before releasing its reservation.
-    startup.wait(rx).map(|(radio, _)| radio)
+    startup.wait(rx).map(|(radio, _, requested)| {
+        mappings.clone_from_slice(&requested);
+        radio
+    })
 }
 
 /// Check Stop between commands. A CI-V reply has no transaction number,

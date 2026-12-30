@@ -284,6 +284,9 @@ impl ReceiverBank for AudioBank {
 }
 
 impl AudioSource for CaptureChannel {
+    fn discard_pending(&self) -> u64 {
+        CaptureChannel::discard_pending(self)
+    }
     fn capture_loss(&self) -> Option<CaptureLoss> {
         Some(self.loss.clone())
     }

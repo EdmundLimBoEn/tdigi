@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { Scope } from "../ui/spectrum.js";
 import { ReceiverSettings, settingsShortcut } from "../ui/settings.js";
 
 const html = readFileSync(new URL("../ui/index.html", import.meta.url), "utf8");
@@ -260,4 +261,44 @@ test("another saved source clears the old radio's serial values and leaves CAT a
     type: "ic7760", port: "COM9", virtualPort: "a", baud: 19200, address: 0xb2, pttMethod: "cat",
     audioDevice: "default", audioChannel: 0, receiver: "main",
   });
+});
+
+test("radio scope is opt-in, restores with the audio mapping and disables keying", async t => {
+  const { el, snapshot, sent, open, submit } = serialPicker(t);
+  snapshot.settings.source.radio_scope = true;
+  await open();
+  assert.equal(el("ic7760-scope").value, "radio");
+  assert.equal(el("ic7760-keying").disabled, true);
+  assert.equal(el("ic7760-scope-help").hidden, false);
+  await submit();
+  assert.equal(sent[0].selection.radioScope, true);
+  assert.equal(sent[0].selection.audioDevice, "default");
+  assert.equal(sent[0].selection.receiver, "main");
+  el("ic7760-scope").value = "off";
+  el("ic7760-scope").onchange();
+  assert.equal(el("ic7760-keying").disabled, false);
+  assert.equal(el("ic7760-scope-help").hidden, true);
+});
+
+test("a fixed radio scope accepts off-centre rows and tunes only the painted RF axis", () => {
+  const scope = Object.create(Scope.prototype);
+  Object.assign(scope, {sessionId: 42, schedule() {}, trimPending() {}, pendingFrames: [],
+    canvas: {getBoundingClientRect: () => ({left: 10, width: 1000})}});
+  scope.update({sessionId:42, phase:"running", effective:{readback:"ic7760Scope", centerHz:14_074_000}});
+  const frame = {sessionId:42, sequence:7, dialHz:14_074_000, centerHz:14_100_000,
+    viewRevision:3, viewLowHz:14_000_000, viewHighHz:14_200_000, bins:new Array(689).fill(100)};
+  scope.receive(frame);
+  assert.equal(scope.frame, frame);
+  assert.equal(scope.radioTune(260), null);
+  scope.renderEpoch = scope.mappingKey(frame);
+  scope.paintedView = scope.viewOf(frame);
+  assert.deepEqual(scope.radioTune(260), {sessionId:42, viewRevision:3, hz:14_050_000});
+  scope.receive({...frame, sequence: 8});
+  assert.equal(scope.radioTune(260).hz, 14_050_000);
+  scope.receive({...frame, sequence: 9, viewRevision: 4});
+  assert.equal(scope.radioTune(260), null);
+  assert.deepEqual(scope.range(frame.bins), {low:0, high:200});
+  assert.equal(scope.radioTune(1011), null);
+  scope.radioScope = false;
+  assert.equal(scope.radioTune(260), null);
 });

@@ -105,6 +105,8 @@ pub enum Selection {
         audio_device: String,
         audio_channel: usize,
         receiver: String,
+        #[serde(default)]
+        radio_scope: bool,
     },
 }
 
@@ -630,6 +632,7 @@ impl Applied {
                 audio_device,
                 audio_channel,
                 receiver,
+                radio_scope,
             } => {
                 #[cfg(feature = "audio-output")]
                 {
@@ -659,7 +662,13 @@ impl Applied {
                         probe_deadline(),
                         audio_channel,
                         move || audio_input::input_info(&device),
-                        move || SerialTransport::open(&path, baud),
+                        move || {
+                            if radio_scope {
+                                SerialTransport::open_scope(&path, baud)
+                            } else {
+                                SerialTransport::open(&path, baud)
+                            }
+                        },
                         move |serial| Ic7760::new(serial, address).frequency(&selected),
                     )?;
                     let source = Source::Ic7760 {
@@ -674,6 +683,7 @@ impl Applied {
                         rate,
                         freq_hz,
                         secondary: None,
+                        radio_scope,
                     };
                     Self::new(receive_plan(source, 0), None)
                 }
@@ -688,6 +698,7 @@ impl Applied {
                         audio_device,
                         audio_channel,
                         receiver,
+                        radio_scope,
                     );
                     return Err(config_error(
                         "Audio input unavailable. Use a build with audio support.",
@@ -874,10 +885,15 @@ impl Applied {
                 port,
                 rate,
                 freq_hz,
+                radio_scope,
                 ..
             } => (
                 "ic7760",
-                format!("Icom IC-7760 {port}"),
+                if *radio_scope {
+                    format!("Icom IC-7760 radio scope · USB audio · {port}")
+                } else {
+                    format!("Icom IC-7760 {port}")
+                },
                 *rate,
                 *freq_hz,
                 None,

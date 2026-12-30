@@ -88,6 +88,7 @@
   <button id="pane-menu" popovertarget="pane-options">Panes ▾</button>
   <button id="panes" aria-haspopup="dialog" aria-controls="drawer" disabled>Panes settings</button>
   <div id="pane-options" popover><div id="pane-checks" role="group" aria-label="Visible modes"></div><button id="decoder-settings">Decoder settings…</button></div>
+  <span class="dim" id="radio-scope-label" hidden>Radio scope · No I/Q · Click to tune VFO</span>
   <div id="zoom"><button id="zoom-out" aria-label="Zoom out">−</button><button id="span" title="Reset zoom" disabled></button><button id="zoom-in" aria-label="Zoom in">+</button>
     <button type="button" id="scope-full" disabled>Full IQ span</button></div>
 </nav>
@@ -105,11 +106,11 @@
     <span id="heartbeat" role="status" title="Waiting for backend" aria-label="Waiting for backend"></span>
     <span id="phase">idle</span><span class="stat"><b id="records">0</b> decodes</span><span class="call" id="station"></span><span id="receiver-status"></span>
     <details class="receiver-detail">
-      <summary>IQ</summary>
+      <summary id="metrics-kind">IQ</summary>
       <div class="receiver-metrics">
         <div class="scale"><span id="scale-floor">— dBFS</span><span id="power-key" aria-hidden="true"></span><span id="scale-ceiling">— dBFS</span><span id="scope-info" class="dim">Relative dBFS / FFT bin</span><span id="scope-status">Waiting for IQ</span></div>
         <span>RF center <b id="center">—</b></span><span>Sample rate <b id="rate">—</b></span><span>Gain <b id="gain">—</b></span>
-        <span id="config-label"></span><span>IQ <b id="captured">—</b></span><span>Lost samples <b id="lost">—</b></span><span>Overflows <b id="overflows">—</b></span><span>Unknown gaps <b id="unknown">—</b></span><span>Slots <b id="slots">—</b></span><span>Dropped slots <b id="dropped">—</b></span><span>Clipped PCM <b id="clipped">—</b></span><span id="cw-drops" hidden></span><span id="timing"></span>
+        <span id="config-label"></span><span><span id="capture-kind">IQ</span> <b id="captured">—</b></span><span>Lost samples <b id="lost">—</b></span><span>Overflows <b id="overflows">—</b></span><span>Unknown gaps <b id="unknown">—</b></span><span>Slots <b id="slots">—</b></span><span>Dropped slots <b id="dropped">—</b></span><span>Clipped PCM <b id="clipped">—</b></span><span id="cw-drops" hidden></span><span id="timing"></span>
       </div>
     </details>
     <span class="spacer"></span>
@@ -235,6 +236,9 @@
         <input id="ic7760-address" type="text" value="B2" pattern="[0-9A-Fa-f]{1,2}" required>
         <label for="ic7760-baud">Baud rate</label>
         <input id="ic7760-baud" type="number" value="19200" min="1" required>
+        <label for="ic7760-scope">Waterfall</label>
+        <select id="ic7760-scope"><option value="off">Off · USB audio only</option><option value="radio">Radio scope · USB audio · RX only</option></select>
+        <p id="ic7760-scope-help" hidden>Radio display only, no I/Q. Decode from USB audio. Click the waterfall to tune the selected VFO.</p>
         <label for="ic7760-keying">Push-to-talk method</label>
         <select id="ic7760-keying" required><option value="cat">CAT</option><option value="rts">RTS</option><option value="dtr">DTR</option></select>
         <label for="ic7760-audio">Audio input</label>

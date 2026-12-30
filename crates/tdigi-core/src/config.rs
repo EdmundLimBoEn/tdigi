@@ -147,6 +147,8 @@ pub enum Source {
         freq_hz: i64,
         #[serde(default)]
         secondary: Option<Ic7760Secondary>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        radio_scope: bool,
     },
 }
 

@@ -44,6 +44,9 @@ pub trait AudioSource: Send {
     fn capture_loss(&self) -> Option<crate::CaptureLoss> {
         None
     }
+    fn discard_pending(&self) -> u64 {
+        0
+    }
     fn read_audio(&mut self, cancel: &Cancel) -> Result<Option<AudioBlock>>;
 }
 

@@ -39,7 +39,7 @@ const kiwiSlices = new KiwiSlices(el("kiwi-slices"));
 const listener = new ListenControls(scope, invoke, () => state, render);
 const tx = new TransmitControls(invoke, el("tx-state"), el("tx-watchdog"), [el("tx-stop"), el("tx-stop-dialog")]);
 el("tx-arm").onclick = async () => {
-  if (!state) return;
+  if (!state || scope.radioScope) return;
   const mode = state.sessionRequested?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode)
     && (state.sessionRequested.source !== "openhpsdr" || slice.offsetHz === 0))?.mode;
   if (mode) await tx.arm(state.configRevision, state.sessionId, mode, () => window.confirm(TX_TEXT.licenceConfirmation));
@@ -277,6 +277,11 @@ function render(snapshot) {
   kiwiSlices.update(state);
   document.querySelector("section.scope").hidden = !el("kiwi-slices").hidden;
   scope.update(state);
+  el("tx-arm").hidden = scope.radioScope;
+  el("radio-scope-label").hidden = !scope.radioScope;
+  for (const id of ["zoom-in", "zoom-out", "scope-full"]) el(id).hidden = scope.radioScope;
+  text("metrics-kind", scope.radioScope ? "Scope" : "IQ");
+  text("capture-kind", scope.radioScope ? "Audio" : "IQ");
   listener.update(state);
   feed.render(records, state);
   text("phase", state.phase);
@@ -314,10 +319,10 @@ function render(snapshot) {
   const next = state.phase !== "idle" && state.sessionId && requested && state.sessionRevision !== (state.planRevision ?? state.configRevision)
     ? " · Next: " + sourceName(requested) + " · " + mhz(requested.dialHz) : "";
   const shortDevice = selectedPlan?.label.split(" — ")[0].split(" · RX")[0];
-  text("source", selectedPlan ? (selectedPlan.source === "soapy" ? shortDevice : sourceName(selectedPlan)) : label);
+  text("source", scope.radioScope ? "IC-7760 radio scope" : selectedPlan ? (selectedPlan.source === "soapy" ? shortDevice : sourceName(selectedPlan)) : label);
   el("source").title = label + next;
   const receiver = selectedPlan?.source === "soapy" ? shortDevice : plan && sourceName(plan);
-  const status = [receiver ?? "No source", plan ? formatRate(plan.rateHz) : "— S/s",
+  const status = [scope.radioScope ? "IC-7760 · USB audio" : receiver ?? "No source", plan ? formatRate(plan.rateHz) : "— S/s",
     plan ? "Center " + mhz(plan.centerHz) : "Center —", el("gain").textContent];
   if (state.decodingPaused && state.phase === "running") status.push("Requested settings");
   const failed = Object.entries(state.counters?.slotsFailedBySlice ?? {}).filter(([, count]) => count > 0);
@@ -326,7 +331,9 @@ function render(snapshot) {
   el("receiver-status").title = el("receiver-status").textContent;
   const isLive = plan && plan.source !== "file" && plan.live !== false;
   el("tci-tx").hidden = !effective?.tciTransmit || state.phase !== "running";
-  if (effective?.readback === "tci") {
+  if (scope.radioScope) {
+    text("config-label", "IC-7760 radio display · USB audio decoding · RX only");
+  } else if (effective?.readback === "tci") {
     text("config-label", "Following TCI receiver");
   } else if (effective?.readback === "flrig") {
     text("config-label", "Following flrig dial and mode");
@@ -661,6 +668,12 @@ async function runCommand(command, args) {
   catch (error) { showError(error); }
   finally { commandPending = false; updateControls(); void flushBand(); }
 }
+
+scope.canvas.onclick = event => {
+  if (state?.phase !== "running" || event.button !== 0) return;
+  const request = scope.radioTune(event.clientX);
+  if (request) void runCommand("tune_radio_scope", request);
+};
 
 el("start").onclick = () => runCommand("start", {
   expectedRevision: state.configRevision, fallback: state.requested?.decoderFallback ?? null

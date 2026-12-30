@@ -639,6 +639,16 @@ fn set_listen(
 }
 
 #[tauri::command]
+fn tune_radio_scope(
+    controller: State<'_, Controller>,
+    session_id: u64,
+    view_revision: u64,
+    hz: u64,
+) -> Result<Status, CommandError> {
+    controller.tune_radio_scope(session_id, view_revision, hz)
+}
+
+#[tauri::command]
 fn set_scope_view(
     controller: State<'_, Controller>,
     receiver_id: String,
@@ -1239,6 +1249,7 @@ fn main() {
             set_receiver,
             set_listen,
             set_scope_view,
+            tune_radio_scope,
             band_presets,
             select_band,
             start,
