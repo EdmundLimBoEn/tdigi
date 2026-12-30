@@ -214,10 +214,10 @@ try:
     assert any(row.get("award") == "award_entity" for row in settings_obs["award-feed"]["observation"]["rows"])
     assert ft4_only["state"]["listen"]["error"] and ft4_only["observation"]["audioErrorStatus"],ft4_only["state"]["listen"]
     restart=settings_run(["restart","done"],False)["restart"]["observation"]
-    for mode in ("JS8Call", "Olivia", "RTTY"):
-        pane = restart["panes"][mode]
-        assert pane["hidden"] and pane["width"] == pane["height"] == 0, pane
-    assert restart["panes"]["FT8"]["height"] > all_feed["panes"]["FT8"]["height"]
+    for mode, tab in restart["panes"].items():
+        hidden = mode in ("JS8Call", "Olivia", "RTTY")
+        assert tab["hidden"] == hidden and (tab["width"] == 0) == hidden, (mode, tab)
+    assert restart["panes"].keys() == all_feed["panes"].keys()
     assert restart["call"]=="K1ABC" and restart["grid"]=="FN42hn"
     assert not restart["preferences"]["reporter"]["enabled"]
     assert restart["preferences"]["clockSync"]=="unavailable"
