@@ -24,14 +24,14 @@ use time::{Duration, OffsetDateTime, UtcOffset, format_description::well_known::
 pub(super) struct ReplayWav {
     /// Mono 16-bit PCM or 32-bit float WAV file
     #[arg(long, value_name = "FILE")]
-    wav: PathBuf,
+    pub(super) wav: PathBuf,
     // Session includes the full 3,500 Hz USB passband when computing the upper RF edge.
     /// USB dial frequency in Hz when the audio was recorded
     #[arg(long, value_parser = clap::value_parser!(i64).range(1..=i64::MAX - 3500))]
-    dial_hz: i64,
+    pub(super) dial_hz: i64,
     /// Time of the first sample in RFC 3339 format with a time zone
     #[arg(long)]
-    start_utc: String,
+    pub(super) start_utc: String,
     /// Decode one mode at the recorded dial
     #[arg(long, value_enum, ignore_case = true)]
     mode: WavMode,

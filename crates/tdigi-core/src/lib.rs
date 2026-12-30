@@ -1,6 +1,7 @@
 pub mod adif;
 pub mod awards;
 pub mod bands;
+pub mod callsigns;
 pub mod civ;
 pub mod config;
 pub mod cw;
@@ -11,6 +12,7 @@ pub mod dxcc;
 pub mod js8;
 pub mod listen;
 pub mod radio;
+pub mod recording;
 pub mod regular_file;
 pub mod reporter;
 pub mod session;

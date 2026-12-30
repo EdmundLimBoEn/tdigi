@@ -1804,3 +1804,50 @@ fn decode_info_reports_js8_speed_and_assembly_on_a_shared_dial() {
         ]
     );
 }
+
+#[test]
+fn eu_vhf_recovers_both_calls_from_an_earlier_slot_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let sim = support::executable("TDIGI_FT8SIM", "ft8sim");
+    let jt9 = support::executable("TDIGI_JT9", "jt9");
+    let replay = |message: &str| {
+        let simulated = Command::new(&sim)
+            .current_dir(dir.path())
+            .args([message, "1500", "0", "0", "0", "1", "99"])
+            .output()
+            .unwrap();
+        assert!(simulated.status.success(), "{simulated:?}");
+        let result = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+            .current_dir(dir.path())
+            .env("XDG_CACHE_HOME", dir.path())
+            .env("LOCALAPPDATA", dir.path())
+            .args([
+                "m1",
+                "replay-wav",
+                "--wav",
+                "000000_000001.wav",
+                "--dial-hz",
+                "14074000",
+                "--start-utc",
+                START,
+                "--mode",
+                "ft8",
+                "--dx-info",
+                "--jt9",
+            ])
+            .arg(&jt9)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let contest = "<PA9XYZ> <G4ABC> 580256 KP40HU";
+    let unknown = replay(contest);
+    assert!(unknown.contains("<...> <...> 580256 KP40HU"), "{unknown}");
+    assert!(replay("PA9XYZ G4ABC IO91").contains("PA9XYZ G4ABC IO91"));
+    let resolved = replay(contest);
+    assert!(
+        resolved.contains("<PA9XYZ> <G4ABC> 580256 KP40HU call=G4ABC dxcc=England"),
+        "{resolved}"
+    );
+}

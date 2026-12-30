@@ -533,3 +533,55 @@ for (const [kind, cat] of [
     assert.deepEqual(sent[0].selection.settings, options);
   });
 }
+
+test("G90 pairs DE-19 on selection, locks mono, and accepts manual CE-19 overrides", async t => {
+  const { settings, el, choose, channel, sent, device } = picker(t, "usbAudio");
+  const normal = settings.invoke;
+  const inputs = [["other", "USB Audio"], ["codec", "USB Audio"]];
+  let detected = { input: "codec", output: "out", port: "COM9" };
+  settings.invoke = async (cmd, args) => {
+    if (cmd === "list_audio_inputs") return inputs;
+    if (cmd === "detect_de19") {
+      assert.deepEqual(args.inputs, inputs);
+      return detected;
+    }
+    return normal(cmd, args);
+  };
+  channel.value = "iq";
+  el("usb-swap").checked = true;
+  el("usb-radio").value = "xiegu-g90";
+  await el("usb-radio").onchange(new Event("change"));
+  assert.equal(device.value, "codec");
+  assert.equal(channel.disabled, true);
+  assert.equal(el("g90-setup").hidden, false);
+  await settings.selectSource();
+  assert.deepEqual(sent[0].selection.settings, {
+    device: "codec", channel: "mono", swap: false,
+    native: { model:"xiegu-g90", port:"COM9", baud:19200, address:0x88 }
+  });
+  detected = null;
+  await el("usb-radio").onchange(new Event("change"));
+  assert.equal(device.value, "");
+  assert.equal(el("native-port").value, "");
+  assert.match(el("g90-match").textContent, /manually/);
+  choose("other");
+  el("native-port").value = "COM2";
+  el("native-address").value = "70";
+  await settings.selectSource();
+  assert.equal(sent[1].selection.settings.device, "other");
+  assert.equal(sent[1].selection.settings.native.port, "COM2");
+  assert.equal(sent[1].selection.settings.native.address, 0x70);
+});
+
+test("IC-7760 Main IQ needs no audio, serial or transmit settings", async t => {
+  const { settings, sent, submit, el } = picker(t, "ic7760-iq");
+  assert.equal(submit.disabled, false);
+  await settings.selectSource();
+  assert.deepEqual(sent, [{ selection: { type: "ic7760-iq" }, expectedRevision: 7 }]);
+  settings.loadReceiver({ requested: { source: "ic7760-iq", label: "Main", rateHz: 1920000, centerHz: 14074000, offsetHz: 0 },
+    phase: "running", sessionRequested: { source: "ic7760-iq", rateHz: 1920000, centerHz: 7074000, offsetHz: 0 } });
+  assert.equal(el("center-input").readOnly, true);
+  assert.equal(el("center-input").valueAsNumber, 7074000);
+  assert.equal(el("rate-input").readOnly, true);
+  assert.equal(el("gain-fields").hidden, true);
+});

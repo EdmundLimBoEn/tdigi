@@ -1,8 +1,9 @@
+import { History } from "./history.js";
 import { KiwiSlices } from "./kiwi-slices.js";
 import { LOCATION_CONFLICT } from "./qrz.js";
-import { active, awardQuery, bandFor, canSelectBand, sessionPlan, displayPlan, groupedFreq } from "./modes.js";
+import { active, modeKey, awardQuery, bandFor, canSelectBand, sessionPlan, displayPlan, groupedFreq } from "./modes.js";
 import { Feed } from "./feed.js";
-import { createAwardRefresh } from "./highlights.js";
+import { createAwardRefresh, desktopColors } from "./highlights.js";
 import { Scope } from "./spectrum.js";
 import { ListenControls } from "./listen.js";
 import { ReceiverSettings, settingsShortcut } from "./settings.js";
@@ -33,6 +34,7 @@ const feed = new Feed(mode => {
   const focus = mode === "JS8Call" ? mode : mode.toUpperCase();
   void runCommand("select_band", { meters: band.meters, focus, expectedRevision: state.configRevision });
 }), scope = new Scope();
+new History(feed, scope);
 const kiwiSlices = new KiwiSlices(el("kiwi-slices"));
 const listener = new ListenControls(scope, invoke, () => state, render);
 const tx = new TransmitControls(invoke, el("tx-state"), el("tx-watchdog"), [el("tx-stop"), el("tx-stop-dialog")]);
@@ -43,11 +45,17 @@ el("tx-arm").onclick = async () => {
   if (mode) await tx.arm(state.configRevision, state.sessionId, mode, () => window.confirm(TX_TEXT.licenceConfirmation));
 };
 
+for (const id of ["ic705-text", "openhpsdr-message", "tci-message"]) {
+  el(id).addEventListener("change", event => {
+    void invoke("remember_calls", {message: event.target.value});
+  });
+}
+
 const messageDialog = el("ic705-message");
 el("ic705-cancel").onclick = () => messageDialog.close("cancel");
 el("tx-send").onclick = () => {
   const mode = state?.sessionRequested?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode))?.mode;
-  if (state?.effective?.readback !== "ic705" || !mode || !tx.armed) return;
+  if (!["ic705","xiegu-g90"].includes(state?.effective?.readback) || !mode || !tx.armed) return;
   const request = {expectedRevision:state.configRevision, expectedSessionId:state.sessionId,
     expectedEpoch:tx.requestEpoch, expectedDialHz:state.effective.dialHz, mode};
   el("ic705-prompt").textContent = mode + " standard message · " + mhz(state.effective.dialHz);
@@ -76,7 +84,7 @@ el("tci-send").onclick = async () => {
 async function pollTx() {
   if (perfEndpoint) perfEvents.txStatus++;
   await tx.refresh();
-  el("tx-send").hidden = !tx.armed || state?.effective?.readback !== "ic705";
+  el("tx-send").hidden = !tx.armed || !["ic705","xiegu-g90"].includes(state?.effective?.readback);
   setTimeout(pollTx, tx.pollFast ? 500 : 2000);
 }
 void pollTx();
@@ -140,6 +148,23 @@ document.addEventListener("keydown", event => {
   event.preventDefault();
   if (!event.repeat && !document.querySelector("dialog[open]")) el("settings").click();
 });
+el("source-picker-shortcut").onclick = () => {
+  void drawer.open();
+  drawer.preferences.tab("receiver");
+  el("source-picker").open = true;
+};
+for (const id of ["columns", "decoder-settings"]) el(id).onclick = () => {
+  if (el("pane-options").matches(":popover-open")) el("pane-options").hidePopover();
+  void drawer.open();
+  drawer.preferences.tab(id === "columns" ? "advanced" : "panes");
+  el(id === "columns" ? "decode-columns" : "mode-visibility").scrollIntoView({block:"nearest"});
+};
+el("pane-options").onbeforetoggle = event => {
+  if (event.newState !== "open") return;
+  const bounds = el("pane-menu").getBoundingClientRect();
+  el("pane-options").style.left = Math.max(8, bounds.right - 175) + "px";
+  el("pane-options").style.top = Math.max(8, Math.min(innerHeight - 315, bounds.bottom + 6)) + "px";
+};
 function updateStation() {
   const settings = drawer.preferences.snapshot?.settings;
   const call = settings && (!state || drawer.preferences.snapshot.revision === state.configRevision)
@@ -152,8 +177,9 @@ function updateStation() {
     legend.hidden = rule === "own_call" ? !call || config?.enabled === false : config ? !config.enabled : rule !== "cq";
     if (config) {
       const tag = legend.querySelector("b");
-      tag.style.backgroundColor = config.bg;
-      tag.style.color = config.fg;
+      const {fg, bg} = desktopColors(rule, config);
+      tag.style.backgroundColor = bg;
+      tag.style.color = fg;
     }
   }
 }
@@ -184,8 +210,44 @@ async function flushBand() {
   updateControls();
 }
 
+let recording = false, recordBusy = false;
+async function updateRecording(enabled = null) {
+  if (recordBusy) return;
+  recordBusy = true;
+  el("record").disabled = true;
+  try {
+    const status = await invoke("recording", { enabled, raw: el("record-iq").checked });
+    recording = Boolean(status);
+    el("record").setAttribute("aria-pressed", String(recording));
+    text("record", recording ? "Stop recording" : "Record");
+    el("record-time").hidden = !recording;
+    if (status) {
+      const [seconds, dropped] = status;
+      const elapsed = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+        .map(n => String(n).padStart(2, "0")).join(":");
+      text("record-time", "● " + elapsed + (dropped ? " · " + dropped + " dropped" : ""));
+      if (enabled) el("record-iq").checked = false;
+    }
+  } catch (error) {
+    text("record-error", "Recording failed: " + error);
+  } finally {
+    recordBusy = false;
+    el("record").disabled = state?.phase !== "running" && !recording;
+  }
+}
+el("record").onclick = () => {
+  text("record-error", "");
+  void updateRecording(!recording);
+};
+// unref lets the Node UI tests exit; browsers return a number, so this is a no-op there.
+setInterval(() => { if (recording) void updateRecording(); }, 1000).unref?.();
+void updateRecording();
+
 function updateControls() {
+  el("record").disabled = recordBusy || (!recording && state?.phase !== "running");
   const receiving = state && active(state);
+  el("start").hidden = Boolean(receiving);
+  el("stop").hidden = !receiving;
   el("start").disabled = !state?.requested || receiving || commandPending || drawer.busy;
   el("stop").disabled = !receiving || state.phase === "stopping" || commandPending;
   drawer.updateControls(Boolean(receiving), commandPending);
@@ -222,11 +284,12 @@ function render(snapshot) {
   const effective = ["idle", "failed"].includes(state.phase) ? null : state.effective;
   const selectedPlan = sessionPlan(state);
   const plan = displayPlan(state);
-  text("dial", plan ? mhz(plan.dialHz) : "—");
+  const hasFrequency = plan && (plan.source !== "ic7760-iq" || state.phase === "running");
+  text("dial", hasFrequency ? mhz(plan.dialHz) : "—");
   const preferences = drawer.preferences.snapshot;
   const bandPlan = preferences?.settings.receive_plan;
   const showingSavedDial = !effective || effective.dialHz === requested?.dialHz;
-  const selectedBand = showingSavedDial && bandPlan?.kind === "band" && preferences.revision === state.configRevision &&
+  const selectedBand = !hasFrequency ? null : showingSavedDial && bandPlan?.kind === "band" && preferences.revision === state.configRevision &&
       (!state.sessionId || state.sessionRevision === (state.planRevision ?? state.configRevision) || state.phase === "idle")
     ? bands.find(band=>band.meters===bandPlan.meters) : bandFor(bands, plan?.dialHz);
   if (!state.retuning && !commandPending) inFlightBand = null;
@@ -242,13 +305,13 @@ function render(snapshot) {
   const txMode = radio?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode) && slice.offsetHz === 0)?.mode;
   el("openhpsdr-send").hidden = state.phase !== "running" || radio?.source !== "openhpsdr" || !txMode;
   if (txMode) text("openhpsdr-submit", "Send " + txMode + " once");
-  text("center", plan ? mhz(plan.centerHz) : "—");
+  text("center", hasFrequency ? mhz(plan.centerHz) : "—");
   text("rate", plan ? formatRate(plan.rateHz) : "—");
   const gain = formatGain(selectedPlan?.gain);
   text("gain", effective?.gainDb == null ? gain : (selectedPlan?.gain === "auto" ? "Auto · " : "") + effective.gainDb + " dB");
-  const sourceNames = { openhpsdr: "OpenHPSDR", usbIq: "Stereo IQ", usbAudio: "USB audio", file: "File replay", rtlTcp: "rtl_tcp", soapy: "SoapySDR", webSdr: "KiwiSDR / Web-888", ic7760: "Icom IC-7760" };
+  const sourceNames = { openhpsdr: "OpenHPSDR", usbIq: "Stereo IQ", usbAudio: "USB audio", file: "File replay", rtlTcp: "rtl_tcp", soapy: "SoapySDR", webSdr: "KiwiSDR / Web-888", ic7760: "Icom IC-7760", "ic7760-iq": "IC-7760 Main I/Q" };
   const sourceName = plan => plan?.source === "driver" ? plan.label : sourceNames[plan?.source];
-  const label = selectedPlan ? sourceName(selectedPlan) + (["driver", "openhpsdr"].includes(selectedPlan.source) ? "" : " · " + selectedPlan.label) : "Choose a source in Settings.";
+  const label = selectedPlan ? sourceName(selectedPlan) + (["driver", "openhpsdr", "ic7760-iq"].includes(selectedPlan.source) ? "" : " · " + selectedPlan.label) : "Choose a source in Settings.";
   const next = state.phase !== "idle" && state.sessionId && requested && state.sessionRevision !== (state.planRevision ?? state.configRevision)
     ? " · Next: " + sourceName(requested) + " · " + mhz(requested.dialHz) : "";
   const shortDevice = selectedPlan?.label.split(" — ")[0].split(" · RX")[0];
@@ -256,7 +319,7 @@ function render(snapshot) {
   el("source").title = label + next;
   const receiver = selectedPlan?.source === "soapy" ? shortDevice : plan && sourceName(plan);
   const status = [receiver ?? "No source", plan ? formatRate(plan.rateHz) : "— S/s",
-    plan ? "Center " + mhz(plan.centerHz) : "Center —", el("gain").textContent];
+    hasFrequency ? "Center " + mhz(plan.centerHz) : "Center —", el("gain").textContent];
   if (state.decodingPaused && state.phase === "running") status.push("Requested settings");
   const failed = Object.entries(state.counters?.slotsFailedBySlice ?? {}).filter(([, count]) => count > 0);
   if (failed.length) status.unshift("Failed slots: " + formatSliceCounts(failed));
@@ -264,10 +327,14 @@ function render(snapshot) {
   el("receiver-status").title = el("receiver-status").textContent;
   const isLive = plan && plan.source !== "file" && plan.live !== false;
   el("tci-tx").hidden = !effective?.tciTransmit || state.phase !== "running";
-  if (effective?.readback === "tci") {
+  if (plan?.source === "ic7760-iq") {
+    text("config-label", "Tune Main on the IC-7760. Receive only.");
+  } else if (effective?.readback === "tci") {
     text("config-label", "Following TCI receiver");
   } else if (effective?.readback === "flrig") {
     text("config-label", "Following flrig dial and mode");
+  } else if (effective?.readback === "xiegu-g90") {
+    text("config-label", "Following Xiegu G90 in USB-D · Untested on hardware");
   } else if (["nativeCat","ic705"].includes(effective?.readback)) {
     text("config-label", "Following the radio dial and mode");
   } else if (effective?.readback === "rigctld") {
@@ -291,6 +358,12 @@ function render(snapshot) {
   const cwDrops = Object.entries(state.counters?.cwEventsDropped ?? {}).filter(([, count]) => count > 0);
   const digitalDrops = Object.entries(state.counters?.digitalEventsDropped ?? {}).filter(([, count]) => count > 0);
   const drops = [...cwDrops, ...digitalDrops, ...Object.entries(state.counters?.audioBlocksDroppedBySlice ?? {}).filter(([, count]) => count > 0).map(([slice, count]) => [slice + " audio blocks", count]), ...Object.entries(state.counters?.textEventsDropped ?? {}).filter(([, count]) => count > 0)];
+  const audio = state.listen?.audioStats;
+  for (const [label, count] of [
+    ["Listen underruns", audio?.underrunEvents], ["missing frames", audio?.underruns],
+    ["device xruns", audio?.deviceXruns], ["Listen IQ blocks", state.listen?.monitorOverflows],
+    ["Listen PCM frames", state.listen?.pcmWriteDrops]
+  ]) if (count > 0) drops.push([label, count]);
   el("cw-drops").hidden = !drops.length;
   text("cw-drops", drops.length ? "Dropped live data: " + formatSliceCounts(drops) : "");
   updateControls();
@@ -409,10 +482,12 @@ function observe() {
         replayClickIgnored = snapshot.configRevision === revision && snapshot.sessionId === session &&
           snapshot.effective?.dialHz === state.effective?.dialHz;
       }
+      const historyCheck = smokeReplay && state.phase === "finished" && records.length === 4 &&
+        records.some(r => r.mode === "FT8") && records.some(r => r.mode === "FT4") ? observeHistory() : null;
       smokeSent = await invoke("smoke_observed", { observation: {
         heartbeats: [...heartbeats], phase: el("phase").textContent, banner: el("swl").textContent,
         error: el("error").hidden ? null : el("error").textContent,
-        rows: feed.observe(), spectrum, flatSpectrum, regression, heightResize, performance: perfResult ?? null, layout: { ...observeLayout(), replayClickIgnored },
+        rows: feed.observe(), spectrum, flatSpectrum, regression, heightResize, performance: perfResult ?? null, layout: { ...observeLayout(), replayClickIgnored, historyCheck },
         compactNumeric: innerWidth === 1024 ? compactNumericCheck() : null
       }});
     } catch (error) { showError(error); smokeSent = false; }
@@ -432,6 +507,33 @@ function txControls() {
   });
 }
 
+function observeHistory() {
+  const rows = () => [...el("combined").querySelectorAll(".row")];
+  const messages = () => rows().map(row => row.querySelector(".message").textContent);
+  const order = messages();
+  rows()[1].dispatchEvent(new KeyboardEvent("keydown", {key:"Enter", bubbles:true}));
+  const station = el("inspector").querySelector("strong")?.textContent;
+  const marker = el("signal").hidden ? null : el("signal").textContent;
+  el("inspector").querySelector("button")?.click();
+  const jump = el("combined").querySelector('[aria-selected=true] .message')?.textContent;
+  const ft8 = feed.history.buttons.get("ft8");
+  el("pane-menu").click();
+  const menu = ft8.check.getClientRects().length > 0;
+  ft8.check.click();
+  const hidden = messages();
+  ft8.check.click();
+  const single = [...el("panels").querySelectorAll(".pane .row")].filter(row => row.getClientRects().length).map(row => row.dataset.mode);
+  el("pane-menu").click();
+  el("all-modes").click();
+  el("filter").value = "cq";
+  el("filter").dispatchEvent(new Event("change"));
+  const cq = messages();
+  el("filter").value = "all";
+  el("filter").dispatchEvent(new Event("change"));
+  rows()[0].click();
+  return {order, station, marker, jump, menu, hidden, single, cq, restored:messages()};
+}
+
 function compactNumericCheck() {
   const modes = ["FT8", "FT4", "JS8Call", "Olivia", "RTTY", "CW"];
   const sample = modes.map((mode, sequence) => ({
@@ -444,9 +546,9 @@ function compactNumericCheck() {
   })) };
   feed.render(sample, { ...state, sessionRequested: plan }, true);
   try {
-    return { width: innerWidth, panels: [...feed.panels.values()].filter(({ pane }) => pane.getClientRects().length).map(({ pane, body }) => ({
-      mode: pane.dataset.mode,
-      cells: [...body.querySelectorAll("td.utc, td.sgt, td.db, td.dt, td.fr")].filter(cell => cell.getClientRects().length).map(cell => {
+    return { width: innerWidth, panels: [...el("combined").querySelectorAll(".row")].map(row => ({
+      mode: row.dataset.mode,
+      cells: [...row.querySelectorAll("td.utc, td.sgt, td.db, td.dt, td.fr")].filter(cell => cell.getClientRects().length).map(cell => {
         const range = document.createRange();
         range.selectNodeContents(cell);
         const style = getComputedStyle(cell);
@@ -462,11 +564,11 @@ function compactNumericCheck() {
 function observeLayout() {
   const visible = node => Boolean(node.getClientRects().length);
   return {
-    panels: [...el("panels").children].filter(visible).map(pane => ({
+    panels: [...feed.panels.values()].filter(({pane}) => visible(feed.history.buttons.get(modeKey(pane.dataset.mode)).button)).map(({pane}) => ({
       mode: pane.dataset.mode, slices: pane.dataset.slices, active: pane.dataset.active,
       meta: pane.querySelector(".meta").textContent,
-      headers: [...pane.querySelectorAll("table thead th[scope=col]")].filter(visible).map(th => th.textContent),
-      rows: [...pane.querySelectorAll(".row")].map(row => {
+      headers: [...el("combined").querySelectorAll("table thead th[scope=col]")].filter(visible).map(th => th.textContent),
+      rows: [...el("combined").querySelectorAll(".row")].filter(row => row.dataset.mode === pane.dataset.mode).map(row => {
         const dt = row.querySelector(".dt");
         return {
           mode: row.dataset.mode, utc: row.children[0].textContent,
@@ -497,7 +599,7 @@ function observeLayout() {
     txState: el("tx-state").textContent,
     txWatchdog: el("tx-watchdog").textContent,
     status: document.querySelector(".statusbar").innerText,
-    gridColumns: getComputedStyle(el("panels")).gridTemplateColumns,
+    gridColumns: getComputedStyle(document.querySelector("main")).gridTemplateColumns,
     txControls: txControls().map(node => node.outerHTML)
   };
 }
@@ -736,9 +838,11 @@ async function settingsCheckpoint(stage, observation = {}) {
   while (performance.now() < deadline) {
     if (await invoke("smoke_settings_checkpoint", {stage,observation:{
       ...observation, preferences, drawer:el("drawer").open, tab:drawer.preferences.activeTab,
-      panes:Object.fromEntries([...el("panels").querySelectorAll(".pane")].map(pane => [pane.dataset.mode,{hidden:pane.hidden,width:Math.round(pane.getBoundingClientRect().width),height:Math.round(pane.getBoundingClientRect().height)}])),
+      panes:Object.fromEntries([...feed.history.buttons.values()].map(({button}) =>
+        [button.textContent,{hidden:button.hidden,width:Math.round(button.getBoundingClientRect().width)}])),
       rows:[...el("panels").querySelectorAll(".row")].map(row => ({
         message:row.querySelector(".message")?.textContent, mode:row.dataset.mode, highlight:row.dataset.highlight, award:row.dataset.award,
+        selected:row.getAttribute("aria-selected") === "true",
         background:getComputedStyle(row).backgroundColor, color:getComputedStyle(row).color,
         cells:Object.fromEntries([...row.cells].map(cell => [cell.className,getComputedStyle(cell).color]))
       }))
@@ -825,7 +929,7 @@ async function settingsChecks() {
   const confidenceUnderline = getComputedStyle(cell).textDecorationLine;
   lowConfidenceRow.remove();
   await settingsCheckpoint("rebased",{customForeground,confidenceUnderline});
-  change("fg-cq",initial.settings.highlights.cq.fg);
+  change("fg-cq",desktopColors("cq",initial.settings.highlights.cq).fg);
   await settingsApply();
   el("tab-receiver").click();
   change("kind","rtlTcp");
@@ -914,8 +1018,8 @@ async function settingsChecks() {
   await settingsApply();
   el("dismiss").click();
   await settingsCheckpoint("stopped-colors");
-  await drawer.open();
-  el("tab-advanced").click();
+  el("panes").click();
+  await waitFor(() => drawer.preferences.activeTab === "panes" && !drawer.busy, "Panes ready");
   for (const id of ["mode-visible-2","mode-visible-3","mode-visible-4"]) el(id).click();
   await settingsApply();
   await settingsCheckpoint("dx-hidden-settings");

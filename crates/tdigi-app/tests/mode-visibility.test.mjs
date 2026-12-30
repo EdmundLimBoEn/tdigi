@@ -7,7 +7,7 @@ function loadPreferences(t, hiddenModes) {
   const el = id => controls[id] ??= {
     type: id.startsWith("mode-visible-") ? "checkbox" : "text",
     value: "", options: [], append() {}, replaceChildren() {}, querySelectorAll: () => [],
-    closest: () => ({ id: "panel-advanced" }), focus() {},
+    closest: () => ({ id: "panel-panes" }), focus() {},
   };
   globalThis.document = { getElementById: el, createElement: () => ({}) };
   globalThis.Option = class { constructor(label, value) { this.value = value; } };
@@ -63,4 +63,17 @@ test("seven exclusions can leave JS8Call visible, but hiding the last family is 
   assert.deepEqual(form.candidate().decode.hidden_modes, hidden);
   el("mode-visible-2").checked = false;
   assert.throws(() => form.candidate(), /Keep at least one decoder mode visible/);
+  assert.equal(form.activeTab, "panes");
+});
+
+test("receive locks pane changes and explains how to unlock them", t => {
+  const { form, el } = loadPreferences(t, ["FT4"]);
+  form.updateControls(true, false);
+  assert.equal(el("panes-locked").hidden, false);
+  assert.equal(el("mode-visible-0").disabled, true);
+  assert.equal(el("mode-visible-1").disabled, true);
+  form.updateControls(false, false);
+  assert.equal(el("panes-locked").hidden, true);
+  assert.equal(el("mode-visible-1").disabled, false);
+  assert.equal(el("mode-visible-1").checked, false);
 });

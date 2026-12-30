@@ -5,12 +5,15 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+tdigi-ic7760-iq = { path = "../tdigi-ic7760-iq" }
 soapysdr = { version = "=0.5.1", optional = true, default-features = false }
 soapysdr-sys = { version = "=0.8.1", optional = true }
 num-complex.workspace = true
 rubato.workspace = true
 rustfft = "=6.4.1"
+esftx = "=0.1.8"
 hound.workspace = true
+dirs = "7"
 httparse = "1"
 roxmltree = "0.21"
 time.workspace = true

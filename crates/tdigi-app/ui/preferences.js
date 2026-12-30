@@ -1,3 +1,4 @@
+import { desktopColors } from "./highlights.js";
 const el = id => document.getElementById(id);
 const value = id => el(id).value;
 const set = (id, val) => { el(id).value = val ?? ""; };
@@ -12,7 +13,7 @@ export const highlightLabels = {
 };
 
 const preferenceControls = [
-  "my-call", "my-grid", "iaru-region", "station-antenna", "decode-depth", "audio-output", "ic705-enable", "ic705-output", "reporting-enabled",
+  "my-call", "my-grid", "iaru-region", "station-antenna", "decode-depth", "audio-output", "ic705-enable", "ic705-output", "g90-method", "reporting-enabled",
   "wsjtx-enabled", "wsjtx-host", "wsjtx-port", "wsjtx-client-id", "wsjtx-ttl",
   ...Object.keys(highlightLabels).flatMap(name => ["rule-", "fg-", "bg-"].map(prefix => prefix + name)),
   ...modeChoices.map((_, index) => "mode-visible-" + index),
@@ -189,14 +190,23 @@ export class StationPreferences {
     el("audio-output").replaceChildren(...devices.map(device => new Option(device.label, device.id)));
     selectAudioOutput(audio.listen_output ?? "default", devices);
     const tx = this.draft.transmit;
-    const ic705 = this.draft.source?.settings?.native?.model === "ic705";
-    el("ic705-tx").hidden = !ic705;
-    if (ic705) {
+    const source = this.draft.source?.settings;
+    const model = source?.native?.model;
+    const g90 = model === "xiegu-g90";
+    el("ic705-tx").hidden = !g90 && model !== "ic705";
+    if (g90 || model === "ic705") {
+      el("native-tx-title").textContent = g90 ? "Xiegu G90 transmit" : "IC-705 transmit";
+      el("native-enable-label").textContent = g90 ? "Enable G90 PTT" : "Enable IC-705 CAT PTT";
+      el("ic705-advice").hidden = g90;
+      el("g90-ptt").hidden = !g90;
+      set("g90-method", g90 && tx.ptt?.kind === model && tx.ptt.rts ? "rts" : "cat");
       const outputs = devices.filter(device => device.id !== "default");
       el("ic705-output").replaceChildren(new Option("Choose the radio output", ""),
         ...outputs.map(device => new Option(device.label, device.id)));
-      el("ic705-output").value = tx.ptt?.kind === "ic705" ? tx.output_device : "";
-      el("ic705-enable").checked = tx.enabled && tx.ptt?.kind === "ic705";
+      const suggested = g90 && this.de19?.port === source.native.port && this.de19?.input === source.device
+        ? this.de19.output : "";
+      set("ic705-output", tx.ptt?.kind === model ? tx.output_device : suggested);
+      el("ic705-enable").checked = tx.enabled && tx.ptt?.kind === model;
     }
     const band = el("frequency-band");
     const meters = [...new Set([...(snapshot.defaultWorkingFrequencies ?? []), ...(snapshot.workingFrequencies ?? []), ...(this.draft.working_frequencies ?? [])].map(row => row.meters))].sort((a,b) => b-a);
@@ -211,8 +221,9 @@ export class StationPreferences {
     this.renderRows();
     for (const name of Object.keys(highlightLabels)) {
       el("rule-" + name).checked = highlights[name].enabled;
-      set("fg-" + name, highlights[name].fg);
-      set("bg-" + name, highlights[name].bg);
+      const {fg, bg} = desktopColors(name, highlights[name]);
+      set("fg-" + name, fg);
+      set("bg-" + name, bg);
     }
     el("reporting-enabled").checked = reporting.psk_reporter.enabled;
     const udp = { ...WSJTX_DEFAULTS, ...(reporting.wsjtx_udp ?? {}) };
@@ -252,12 +263,15 @@ export class StationPreferences {
       if (after.enabled !== baseline.enabled) patch.enabled = after.enabled;
       if (Object.keys(patch).length) frequencyEdits.set(id, {region:after.region, meters:after.meters, mode:after.mode, ...patch});
     }
+    const oldSource = this.draft.source?.settings;
     const oldStation = this.draft.station;
     const oldRows = this.frequencyDrafts;
     const band = value("frequency-band");
     this.load(snapshot);
     for (const [id,val] of edited) {
       // Never carry a pending enable to a different receiver identity.
+      if (["ic705-enable", "ic705-output", "g90-method"].includes(id) &&
+          JSON.stringify(oldSource) !== JSON.stringify(this.draft.source?.settings)) continue;
       if (id === "reporting-enabled" && val &&
           (oldStation.call !== this.draft.station.call || oldStation.grid !== this.draft.station.grid)) continue;
       if (id === "audio-output") selectAudioOutput(val, snapshot.audioDevices);
@@ -382,8 +396,9 @@ export class StationPreferences {
 
   updateControls(receiving, busy) {
     this.receiving = receiving;
+    el("panes-locked").hidden = !receiving;
     this.busy = busy;
-    for (const id of ["iaru-region","decode-depth","frequency-reset","audio-output","ic705-enable","ic705-output"]) el(id).disabled = receiving || busy;
+    for (const id of ["iaru-region","decode-depth","frequency-reset","audio-output","ic705-enable","ic705-output","g90-method"]) el(id).disabled = receiving || busy;
     for (const [index] of modeChoices.entries()) el("mode-visible-" + index).disabled = receiving || busy;
     for (const node of el("frequency-rows").querySelectorAll("input,button")) node.disabled = receiving || busy;
     el("frequency-add").disabled = !this.nextFrequencyMode();
@@ -418,12 +433,15 @@ export class StationPreferences {
       ...hidden.filter(mode => !saved.includes(mode)),
     ];
     next.decode.columns = Object.fromEntries(Object.keys(columnChoices).map(name => [name, el("column-" + name).checked]));
-    if (next.source?.settings?.native?.model === "ic705") {
+    const model = next.source?.settings?.native?.model;
+    if (model === "ic705" || model === "xiegu-g90") {
       if (el("ic705-enable").checked) {
         const output = value("ic705-output");
         if (!output || output === "default") this.invalid("ic705-output", "Choose the radio output");
-        Object.assign(next.transmit, {enabled:true, output_device:output, ptt:{kind:"ic705"}});
-      } else if (next.transmit.ptt?.kind === "ic705") next.transmit.enabled = false;
+        const ptt = {kind:model};
+        if (model === "xiegu-g90") ptt.rts = value("g90-method") === "rts";
+        Object.assign(next.transmit, {enabled:true, output_device:output, ptt});
+      } else if (next.transmit.ptt?.kind === model) next.transmit.enabled = false;
     }
     next.audio.listen_output = value("audio-output");
     next.working_frequencies = [...this.frequencyDrafts.values()].map(row => {
@@ -442,7 +460,12 @@ export class StationPreferences {
       return fields;
     });
     for (const name of Object.keys(highlightLabels)) {
-      next.highlights[name] = {enabled:el("rule-"+name).checked,fg:value("fg-"+name),bg:value("bg-"+name)};
+      const original = desktopColors(name, next.highlights[name]);
+      const fg = value("fg-" + name), bg = value("bg-" + name);
+      if (fg !== original.fg?.toLowerCase() || bg !== original.bg?.toLowerCase()) {
+        Object.assign(next.highlights[name], {fg, bg});
+      }
+      next.highlights[name].enabled = el("rule-" + name).checked;
     }
     next.reporting.psk_reporter = el("reporting-enabled").checked ? { enabled:true, confirmed_call:call, confirmed_grid:grid } : { enabled:false };
     const [udp, udpError] = wsjtxCandidate({ enabled: el("wsjtx-enabled").checked, host: value("wsjtx-host"),

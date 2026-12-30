@@ -83,12 +83,43 @@ pub fn valid_call(call: &str) -> bool {
         })
 }
 
+pub(crate) fn ft_call(call: &str) -> bool {
+    use crate::dxcc::CountryFile;
+    static COUNTRIES: std::sync::LazyLock<CountryFile> =
+        std::sync::LazyLock::new(CountryFile::bundled);
+    valid_call(call) || ((3..=11).contains(&call.len()) && COUNTRIES.has_exact_call(call))
+}
+
 fn call(token: &str) -> Option<String> {
     let token = token
         .strip_prefix('<')
         .and_then(|token| token.strip_suffix('>'))
         .unwrap_or(token);
-    valid_call(token).then(|| token.to_ascii_uppercase())
+    ft_call(token).then(|| token.to_ascii_uppercase())
+}
+
+fn addressee(token: &str) -> Option<Option<String>> {
+    match token {
+        "<...>" | "DE" | "QRZ" => Some(None),
+        _ => call(token).map(Some),
+    }
+}
+
+fn contest_exchange(class: &str, section: &str) -> bool {
+    let letters = section.bytes().all(|b| b.is_ascii_uppercase());
+    match class.as_bytes() {
+        [b'5', b'2'..=b'9', b'9'] => {
+            (section.len() == 2 && letters)
+                || (section.len() == 4 && section.bytes().all(|b| b.is_ascii_digit()))
+        }
+        [number @ .., b'A'..=b'H'] => {
+            (1..=2).contains(&number.len())
+                && number.iter().all(u8::is_ascii_digit)
+                && (2..=3).contains(&section.len())
+                && letters
+        }
+        _ => false,
+    }
 }
 
 fn cq_modifier(token: &str) -> bool {
@@ -133,7 +164,7 @@ pub fn parse_message(message: &str) -> Option<ParsedMessage> {
     let tokens: Vec<_> = upper.split_ascii_whitespace().collect();
     let parsed = match tokens.as_slice() {
         ["CQ", rest @ ..] => {
-            let parts = if rest.first().is_some_and(|t| cq_modifier(t)) {
+            let parts = if rest.len() > 1 && cq_modifier(rest[0]) && !ft_call(rest[0]) {
                 &rest[1..]
             } else {
                 rest
@@ -152,23 +183,56 @@ pub fn parse_message(message: &str) -> Option<ParsedMessage> {
                 cq: true,
             })
         }
-        [recipient, sender, "R", grid] => Some(ParsedMessage {
-            sender: call(sender)?,
-            addressee: Some(call(recipient)?),
-            grid: Some((!protocol_token(grid)).then(|| normalize_grid(grid))??),
-            cq: false,
-        }),
-        [recipient, sender, exchange] => {
-            let addressee = call(recipient)?;
-            let sender = call(sender)?;
-            let grid = if report(exchange) || matches!(*exchange, "RRR" | "RR73" | "73") {
-                None
-            } else {
-                Some(normalize_grid(exchange)?)
+        [first, "RR73;", recipient, fox, snr] if fox.starts_with('<') && report(snr) => {
+            addressee(first)?;
+            Some(ParsedMessage {
+                sender: call(fox)?,
+                addressee: addressee(recipient)?,
+                grid: None,
+                cq: false,
+            })
+        }
+        [sender, grid, power @ ..]
+            if sender.starts_with('<')
+                && !protocol_token(grid)
+                && normalize_grid(grid).is_some()
+                && (power.is_empty()
+                    || matches!(power, [dbm] if grid.len() == 4 && dbm.parse::<u8>().is_ok_and(|n| n <= 60))) =>
+        {
+            Some(ParsedMessage {
+                sender: call(sender)?,
+                addressee: None,
+                grid: normalize_grid(grid),
+                cq: false,
+            })
+        }
+        ["TU;", recipient, sender, exchange @ ..] | [recipient, sender, exchange @ ..] => {
+            let grid = match exchange {
+                [] if recipient.starts_with('<') || sender.starts_with('<') => None,
+                [token] if report(token) || matches!(*token, "RRR" | "RR73" | "73") => None,
+                [grid] | ["R", grid] if !protocol_token(grid) => Some(normalize_grid(grid)?),
+                [serial, grid] | ["R", serial, grid]
+                    if recipient.starts_with('<')
+                        && sender.starts_with('<')
+                        && grid.len() == 6
+                        && serial.len() == 6
+                        && serial.bytes().all(|b| b.is_ascii_digit())
+                        && (52..=59).contains(&serial[..2].parse::<u8>().ok()?)
+                        && serial[2..].parse::<u16>().ok()? <= 2047 =>
+                {
+                    Some(normalize_grid(grid)?)
+                }
+                [class, section] | ["R", class, section]
+                    if (recipient.starts_with('<') || sender.starts_with('<'))
+                        && contest_exchange(class, section) =>
+                {
+                    None
+                }
+                _ => return None,
             };
             Some(ParsedMessage {
-                sender,
-                addressee: Some(addressee),
+                sender: call(sender)?,
+                addressee: addressee(recipient)?,
                 grid,
                 cq: false,
             })
@@ -178,10 +242,10 @@ pub fn parse_message(message: &str) -> Option<ParsedMessage> {
 
     // jt9 doesn't label free text. Within its 13-character limit a word like
     // QSY2M can look like a station. Bare type 4 CQs need at least five
-    // callsign characters. Angle brackets identify resolved hashes.
+    // characters except exact CTY entries. Brackets identify resolved hashes.
     if upper.trim().len() <= 13
         && !upper.contains(['<', '>'])
-        && !matches!(tokens.as_slice(), ["CQ", sender] if sender.len() >= 5)
+        && !matches!(tokens.as_slice(), ["CQ", sender] if sender.len() >= 5 || !valid_call(sender))
     {
         // A modified CQ cannot encode /P or /R without a grid.
         if parsed.cq && parsed.grid.is_none() && parsed.sender.contains('/') {

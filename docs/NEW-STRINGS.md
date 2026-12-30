@@ -1,5 +1,51 @@
 # New or changed user-facing strings
 
+## IC-7760 RF deck I/Q
+
+| Wording | Where it appears |
+| --- | --- |
+| Icom IC-7760 · Main I/Q (USB 3) | Source picker |
+| RF deck USB 3 · Receive only | Connection instructions |
+| Connect the rear USB 3 port and tune Main on the radio. The waterfall follows Main at 1.92 MS/s with about 1.66 MHz of usable bandwidth. | Source picker help |
+| IC-7760 Main I/Q | Receiver status |
+| Main VFO | RF center before connecting |
+| Tune Main on the IC-7760. Receive only. | Radio status |
+| Tune Main on the IC-7760 and select a slice offset. | Band preset error |
+| IC-7760 I/Q capture lost. Check USB and restart receive. | Capture error |
+
+## Session recording
+
+| Wording | Where it appears |
+| --- | --- |
+| Record / Stop recording | Receive toolbar toggle |
+| Save to Downloads/TDIGI Sessions | Record tooltip |
+| ● HH:MM:SS · {count} dropped | Elapsed time and optional dropped write count |
+| Session recording / Include raw IQ in the next recording | General settings, off by default |
+| Allow about 16 MB/s at 2.048 Msps. Audio and decodes are always saved. | Disk usage warning |
+| Save decodes and receive audio under DIR (default: Downloads/TDIGI Sessions) | CLI `--record [DIR]` |
+| Include raw IQ (allow about 16 MB/s at 2.048 Msps) | CLI `--record-iq` |
+| Recording dropped {count} writes | CLI summary |
+| Recording failed: {error} / Recording recovery failed: {error} | Storage errors |
+| Cannot locate Downloads / Already recording / Start receive before recording / No active receive plan / Invalid recording frequency | Start errors |
+| Raw IQ is unavailable for audio input / Raw IQ is unavailable for WAV input | Unsupported source |
+| Recording writer panicked / WAV size limit reached | Writer errors |
+
+## Xiegu G90
+
+| Context | English placeholder |
+| --- | --- |
+| Preset and status | Xiegu G90 · Following Xiegu G90 in USB-D · Untested on hardware |
+| Setup | Untested on hardware. Connect ACC on the body and COMM on the head. Receive first in USB-D. Test PTT at low power into a dummy load. |
+| Manual override | Check the detected pair or choose the audio input and CAT port manually for CE-19. |
+| Discovery | Find DE-19 · Looking for a DE-19… · Possible DE-19 found. Check both devices before starting. · No unique DE-19 pair. Choose the audio input and CAT port manually. |
+| TX settings | Xiegu G90 transmit · PTT method · CAT · RTS on CAT port · Enable G90 PTT |
+| TX reminder | Untested on hardware. Check the output, simplex and USB-D. Verify release into a dummy load. |
+| CAT | The radio did not identify as a Xiegu G90. Check the CAT port and address. · Use the selected G90 VFO. · G90 frequency must be between 500 kHz and 30 MHz. |
+| Mode | Cannot verify G90 USB-D. Check U-D support and firmware before restarting. · Invalid mode reply. · Return the G90 to receive before changing mode. · Choose mono audio for the Xiegu G90. |
+| TX checks | Check G90 dial, simplex and USB-D. · PTT deadline elapsed |
+| CLI | xiegu-g90 (untested on hardware, DE-19 auto-detect) · Two hexadecimal digits overriding the CI-V preset address · Xiegu G90 is untested on hardware. Following the dial in USB-D. |
+| CLI discovery | No unique DE-19 pair. Specify --cat-port and --device. · Specify both --cat-port and --device to override DE-19 detection. · Native CAT requires --cat-port. |
+
 ## CLI audio input discovery
 
 | Key | Placeholder | Context |
@@ -1185,8 +1231,11 @@ Working English placeholders for the new advanced settings, decode headings, too
 
 | Key / where | Placeholder | Context |
 | --- | --- | --- |
-| `settings.decoder_modes` | Decoder modes | Advanced settings heading. |
-| `settings.decoder_modes_help` | Hidden modes stop decoding when the receiver starts. Keep a mode used by your receive plan enabled. | Explains the mode toggles. |
+| `settings.panes` | Panes | Toolbar shortcut and Settings tab. |
+| `settings.decoder_modes` | Decode panes | Panes heading. |
+| `settings.panes_locked` | Stop receive to change panes. | Shown while receiving. |
+| `settings.psk_pane` | PSK31 appears only while active. | Explains when PSK31 is visible. |
+| `settings.decoder_modes_help` | Show the modes you want to decode. Hidden modes stop decoding. Keep at least one mode in your receive plan selected. | Explains the mode toggles. |
 | `settings.mode.*` | FT8; FT4; JS8Call; Olivia; RTTY; CW; PSK31 | Individual visibility toggles. |
 | `settings.decode_columns` | Decode columns | Advanced settings heading. |
 | `settings.decode_columns_help` | Distance uses the decoded grid when available. A ~ value is estimated from the DXCC country centre. | Explains approximate distances. |
@@ -1408,3 +1457,35 @@ The command reuses the standard argument parser for missing or invalid values, t
 | `cli.jsonl_dx` | `dx`, `call`, `dxcc`, `prefix`, `distance_km`, `bearing_deg`, `approx` | Nested digital fields for a successful `--dx-info` lookup. |
 | `cli.decode_output_error` | `Could not write decoded output:` | Followed by the output error on stderr. A closed pipe stops reception quietly. |
 | `cli.jsonl_utc_error` | Decode timestamp is outside the RFC 3339 range | A record timestamp could not be written as UTC. |
+| `feed.inactive_plan` | Not in this band plan | No selected dial for this mode. |
+| `feed.inactive_span` | Outside usable span | The full receiver passband does not fit. |
+| `feed.inactive_js8` | JS8 decoder unavailable · Install js8 and tdigi-js8-text | Optional helpers missing or incompatible. |
+| `feed.inactive_disabled` | Disabled in Working Frequencies | Saved dial disabled. |
+| `feed.inactive_hidden` | Hidden in settings | Hidden mode pane. |
+| `feed.inactive_receiver` | Receiver starting, Receiver stopping, Receiver stopped, Decoding paused, Waiting for signal capture, Decoder unavailable | Receiver and decoder state. |
+
+
+## Desktop call history
+
+| Key | Placeholder | Context |
+| --- | --- | --- |
+| `desktop.title` | TDIGI | Window title. Total Digital remains the brand tooltip. |
+| `desktop.receiver` | Receiver settings | Source button tooltip. |
+| `desktop.dial` | Edit listening frequency | Opens the frequency field in the audio controls. |
+| `desktop.inspector` | Call history | Toolbar toggle and inspector label. |
+| `desktop.activity` | Activity | Mode and filter navigation. |
+| `desktop.all` | All | Show all visible modes. |
+| `desktop.filter` | Show · All messages · CQ only · My call | Filter label and options. |
+| `desktop.mine_empty` | No messages for my call. | No matching messages in the current mode. |
+| `desktop.columns` | Decode columns | Shortcut to Advanced. |
+| `desktop.panes` | Panes · Visible modes · Decoder settings… | View switches and shortcut to saved decoder settings. |
+| `desktop.zoom` | Zoom out · Zoom in · Reset zoom | Controls next to Full IQ span. |
+| `desktop.span` | {width} kHz | Current visible bandwidth. |
+| `desktop.cursor` | {frequency} Hz | Frequency under the pointer. |
+| `desktop.age` | −{seconds} s | Relative sample time on the waterfall. |
+| `desktop.log_headers` | UTC · SGT · Mode · dB · DT · Hz · Message · Call · DXCC · Prefix · km · Bearing | Unified log. Hz is the offset from the slice dial. |
+| `desktop.selection` | Selected signal | Inspector heading. |
+| `desktop.selection_empty` | Select a message to see station details. | Inspector without a visible message. |
+| `desktop.signal_details` | Freq (Hz) · Grid · Distance · Bearing | Station details. Frequency here is absolute. |
+| `desktop.history` | Heard in this session | Earlier messages for this sender, across modes. |
+| `desktop.history_item` | {time} {mode} {signal} dB | Select a retained decode. A dash means the decoder supplied no SNR. |

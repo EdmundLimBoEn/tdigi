@@ -26,10 +26,36 @@ The Debian, Arch, Windows and Apple Silicon macOS desktop packages enable
 SoapySDR. The Linux AppImage omits it. To use an RTL-SDR through SoapySDR
 on a Mac, run `brew install soapysdr soapyrtlsdr` first.
 
-The IC-7760 driver uses CI-V and receive audio. Testing on a physical
-radio is still pending. See the [IC-7760 hardware checklist](docs/radios/IC-7760-CHECKLIST.md).
+For the IC-7760, choose controller CI-V and receive audio or the experimental
+[RF deck USB 3 I/Q source](docs/radios/IC-7760.md#rf-deck-usb-3-probe-hardware-unverified).
+Run `tdigi probe ic7760-iq` first, then `tdigi m1 live --source ic7760-iq`.
+Hardware status is **UNVERIFIED**. See the [IC-7760 hardware checklist](docs/radios/IC-7760-CHECKLIST.md).
 
 See [M1 quick start](docs/M1.md) for installation, fixture replay, live configuration and tests, and the [Arch desktop guide](docs/ARCH-TEST.md) for USB receiver setup and live FT8 testing.
+
+### Record a receive session
+
+During receive, click **Record**. **Stop recording** leaves the receiver running.
+Stopping receive also closes the recording. Each run gets its own folder under
+**Downloads/TDIGI Sessions**, named by UTC minute and dial frequency.
+
+Add `--record` to `tdigi m1 live`, `replay` or `replay-wav`. An optional
+directory replaces the parent folder, for example
+`tdigi m1 replay --config examples/m1-file.yaml --record ./captures`.
+
+- `ALL.TXT` and `decodes.csv` include all modes before display filters.
+  The CSV uses signal frequency in Hz. Set My Grid or pass `--own-grid`
+  for distances. Missing signal or station details are blank in CSV.
+- Each receive slice has a mono 12 kHz PCM WAV. Use the slice's
+  `audio_start_utc` and `audio_dial_hz` in `session.json` with
+  `replay-wav --start-utc` and `--dial-hz` for FT8 or FT4.
+- For the next recording only, check **Include raw IQ** in General settings
+  or add `--record-iq` to `--record`. SigMF signed 16-bit complex samples
+  use about 8.2 MB/s at 2.048 Msps. Allow 16 MB/s of disk bandwidth.
+- The writer checkpoints about once per second. If storage falls behind,
+  `dropped_writes` counts discarded blocks or records. After an interruption,
+  TDIGI repairs WAV lengths on startup or when recording to the same custom
+  directory. The last checkpoint supplies the estimated end time.
 
 ### Listen and tune
 

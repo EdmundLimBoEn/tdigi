@@ -47,4 +47,14 @@ jobs:
       - run: cargo +1.100.1 fmt --all --check
       - run: cargo +1.100.1 clippy --locked --workspace --exclude tdigi-app --all-targets -- -D warnings
       - run: cargo +1.100.1 build --locked --workspace --exclude tdigi-app --release
+      - name: Package standalone IC-7760 probe
+        if: runner.os == 'Windows'
+        shell: bash
+        run: RUSTUP_TOOLCHAIN=1.100.1 bash packaging/iq-probe.sh x86_64-pc-windows-msvc target/release/tdigi-iq-probe.exe
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: tdigi-iq-probe-windows-x64
+          path: dist/tdigi-iq-probe-x86_64-pc-windows-msvc.tar.gz
+          if-no-files-found: error
       - run: cargo +1.100.1 test --locked --workspace --exclude tdigi-app --release
