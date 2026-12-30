@@ -69,6 +69,7 @@ export class History {
 
   activate(key) {
     this.mode = key;
+    this.spots?.activate(key === "spots");
     this.combined.scrollTop = 0;
     this.refresh();
   }
@@ -134,6 +135,10 @@ export class History {
       const row = this.entries.find(e => e.row.dataset.rowKey === this.anchor.key)?.row;
       if (row) this.combined.scrollTop += row.getBoundingClientRect().top - this.anchor.y;
     }
+    if (this.mode === "spots") {
+      this.spots.inspect();
+      return;
+    }
     const match = this.entries.find(e => e.row.dataset.rowKey === this.selected);
     this.select((match ?? this.entries[0])?.record, !!match);
     if (this.focusKey) this.entries.find(e => e.row.dataset.rowKey === this.focusKey)?.row.focus({preventScroll:true});
@@ -156,7 +161,7 @@ export class History {
       entry.row.setAttribute("aria-selected", String(entry.record === record));
     }
     const dx = record.dxInfo;
-    this.inspector.append(node("strong", sender(record) || record.mode), node("p", dx?.entity || stamp(record) + " UTC"));
+    this.inspector.append(node("strong", sender(record) || record.mode), node("p", dx?.entity || (record.spot ? "Unknown DXCC" : stamp(record) + " UTC")));
     const details = node("dl", "");
     const approx = dx?.approximate ? "~" : "";
     for (const [name, value] of [
@@ -164,7 +169,15 @@ export class History {
       ["Distance", dx?.distanceKm == null ? null : approx + dx.distanceKm.toLocaleString("en-US") + " km"],
       ["Bearing", dx?.bearingDeg == null ? null : approx + dx.bearingDeg + "°"]
     ]) if (value != null) details.append(node("dt", name), node("dd", value));
+    if (record.spot) {
+      for (const [name, value] of [["UTC", record.spot.utc], ["Spotter", record.spot.spotter],
+          ["Mode", record.spot.mode], ["Band", record.spot.band], ["Award", record.award]]) {
+        if (value) details.append(node("dt", name), node("dd", value));
+      }
+    }
     this.inspector.append(details);
+    if (record.spot?.comment) this.inspector.append(node("p", record.spot.comment));
+    if (record.notice) this.inspector.append(node("p", record.notice));
     const matches = related(this.records, record);
     if (!matches.length) return;
     this.inspector.append(node("h2", "Heard in this session"));

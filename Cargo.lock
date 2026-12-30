@@ -4701,6 +4701,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "ctrlc",
+ "dirs",
  "hound",
  "num-complex",
  "rand 0.8.5",
@@ -4738,6 +4739,7 @@ dependencies = [
  "serialport",
  "soapysdr",
  "soapysdr-sys",
+ "socket2",
  "tempfile",
  "time",
  "tungstenite",

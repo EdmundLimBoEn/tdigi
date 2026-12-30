@@ -1,3 +1,4 @@
+import { Spots } from "./spots.js";
 import { History } from "./history.js";
 import { KiwiSlices } from "./kiwi-slices.js";
 import { LOCATION_CONFLICT } from "./qrz.js";
@@ -34,9 +35,10 @@ const feed = new Feed(mode => {
   const focus = mode === "JS8Call" ? mode : mode.toUpperCase();
   void runCommand("select_band", { meters: band.meters, focus, expectedRevision: state.configRevision });
 }), scope = new Scope();
-new History(feed, scope);
+const history = new History(feed, scope);
 const kiwiSlices = new KiwiSlices(el("kiwi-slices"));
 const listener = new ListenControls(scope, invoke, () => state, render);
+const spots = new Spots(history, listener, invoke);
 const tx = new TransmitControls(invoke, el("tx-state"), el("tx-watchdog"), [el("tx-stop"), el("tx-stop-dialog")]);
 el("tx-arm").onclick = async () => {
   if (!state) return;
@@ -148,6 +150,12 @@ document.addEventListener("keydown", event => {
   event.preventDefault();
   if (!event.repeat && !document.querySelector("dialog[open]")) el("settings").click();
 });
+el("spot-settings").onclick = async () => {
+  await drawer.open();
+  drawer.preferences.tab("general");
+  el("cluster-title").scrollIntoView({block:"center"});
+  el("cluster-enabled").focus();
+};
 el("source-picker-shortcut").onclick = () => {
   void drawer.open();
   drawer.preferences.tab("receiver");
@@ -633,6 +641,7 @@ async function observeBandSwitch() {
 }
 
 function heartbeat(payload) {
+  void spots.refresh();
   el("heartbeat").dataset.sequence = String(payload.sequence);
   el("heartbeat").classList.add("connected");
   el("heartbeat").title = "Backend · #" + payload.sequence;

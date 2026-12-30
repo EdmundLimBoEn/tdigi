@@ -451,6 +451,15 @@ export class ListenControls {
     this.listenCommands.submit({...target, viewRevision: null});
   }
 
+  // Cluster selection is confined to the current capture, even on tunable radios.
+  tuneSpot(dialHz) {
+    if (!this.live || !this.target?.plan) return "Start receive to tune Listen.";
+    if (!withinSpan({...this.target.plan, dialHz}, this.radio, this.radio.centerHz))
+      return "Outside the current receive span.";
+    this.change({dialHz}, undefined, null);
+    return null;
+  }
+
   // Keep the view guard of an unsent click unless a new absolute dial replaces it.
   change(patch, enabled, viewRevision = this.listenCommands.pending?.viewRevision ?? null) {
     if (!this.live || !this.target?.plan) return;

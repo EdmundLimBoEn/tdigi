@@ -594,6 +594,7 @@ fn discover_jt9(
 
 #[derive(Default)]
 struct Inner {
+    cluster: crate::spots::Feed,
     callsigns: tdigi_core::callsigns::Callsigns,
     state: Snapshot,
     catalog: Catalog,
@@ -720,6 +721,12 @@ impl Inner {
             }
         }
         let station = &self.settings.station;
+        self.cluster
+            .configure(if !self.closing && self.settings.cluster.enabled {
+                self.settings.cluster.login(&station.call).ok()
+            } else {
+                None
+            });
         self.callsigns.set_station(&station.call);
         let consent = &self.settings.reporting.psk_reporter;
         let enabled = !self.closing && consent.eligible(station);
@@ -1316,6 +1323,15 @@ impl Controller {
     pub fn set_loopback_reporter(&self, endpoint: std::net::SocketAddr) -> tdigi_core::Result<()> {
         self.0.lock().unwrap().reporter = Reporter::loopback(endpoint)?;
         Ok(())
+    }
+
+    pub fn spots(&self) -> (Arc<Mutex<crate::spots::State>>, String, u64) {
+        let inner = self.0.lock().unwrap();
+        (
+            inner.cluster.state.clone(),
+            inner.settings.station.grid.clone(),
+            inner.state.config_revision,
+        )
     }
 
     pub fn settings_view(&self) -> SettingsView {
@@ -2834,6 +2850,7 @@ impl Controller {
     pub fn close(&self) {
         let mut inner = self.0.lock().unwrap();
         inner.closing = true;
+        inner.cluster.configure(None);
         let _ = inner.reporter.configure(None);
         inner.wsjtx.configure(None);
         if let Some(cancel) = &inner.probe {

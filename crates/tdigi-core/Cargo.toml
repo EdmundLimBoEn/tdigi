@@ -13,6 +13,7 @@ rustfft = "=6.4.1"
 esftx = "=0.1.8"
 hound.workspace = true
 dirs = "7"
+socket2 = "0.6"
 httparse = "1"
 roxmltree = "0.21"
 time.workspace = true
