@@ -43,6 +43,12 @@ el("tx-arm").onclick = async () => {
   if (mode) await tx.arm(state.configRevision, state.sessionId, mode, () => window.confirm(TX_TEXT.licenceConfirmation));
 };
 
+for (const id of ["ic705-text", "openhpsdr-message", "tci-message"]) {
+  el(id).addEventListener("change", event => {
+    void invoke("remember_calls", {message: event.target.value});
+  });
+}
+
 const messageDialog = el("ic705-message");
 el("ic705-cancel").onclick = () => messageDialog.close("cancel");
 el("tx-send").onclick = () => {

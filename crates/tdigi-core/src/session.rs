@@ -1037,6 +1037,7 @@ impl Drop for CaptureSegment {
 
 /// A single-use decoding session. Running it consumes the source and DSP state.
 pub struct Session {
+    callsigns: crate::callsigns::Callsigns,
     progress: Arc<SessionProgress>,
     pub(crate) capture: CaptureWatch,
     source: Box<dyn IqSource>,
@@ -1049,6 +1050,11 @@ pub struct Session {
 }
 
 impl Session {
+    pub fn with_callsigns(mut self, callsigns: crate::callsigns::Callsigns) -> Self {
+        self.callsigns = callsigns;
+        self
+    }
+
     pub fn new(
         source: Box<dyn IqSource>,
         slice_name: String,
@@ -1109,6 +1115,7 @@ impl Session {
             }
         }
         Ok(Self {
+            callsigns: Default::default(),
             progress,
             configs,
             capture: CaptureWatch::default(),
@@ -1333,6 +1340,7 @@ impl Session {
             EVENT_CAPACITY
         });
         let Self {
+            callsigns,
             progress,
             capture: capture_watch,
             mut source,
@@ -1360,6 +1368,11 @@ impl Session {
                     source.set_interactive(true);
                 }
                 loop {
+                    for (_, backend) in &mut slices {
+                        if let Some(SlotBackend::Jt9(decoder)) = backend {
+                            decoder.callsigns = callsigns.clone();
+                        }
+                    }
                     if let Some(runtime) = &monitor {
                         for (slice, _) in &mut slices {
                             slice.session_id = runtime.state.session_id;

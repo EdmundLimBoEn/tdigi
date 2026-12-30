@@ -231,6 +231,7 @@ impl Depth {
 }
 
 pub struct Jt9Backend {
+    pub(crate) callsigns: crate::callsigns::Callsigns,
     executable: PathBuf,
     workdir: TempDir,
     slice: String,
@@ -284,6 +285,7 @@ impl Jt9Backend {
             builder.permissions(fs::Permissions::from_mode(0o700));
         }
         Ok(Self {
+            callsigns: Default::default(),
             executable: resolve_executable(path)?,
             workdir: builder.tempdir()?,
             slice,
@@ -321,8 +323,14 @@ impl Jt9Backend {
         ))?;
         let wav = self.workdir.path().join(&basename);
         let result = self
-            .write_and_decode(&wav, &basename, slot, cancel)
-            .and_then(|stdout| parse_jt9_wav(&stdout, utc, &self.slice, self.dial_hz, self.mode));
+            .write_and_decode(&wav, &basename, &slot, cancel)
+            .and_then(|stdout| {
+                let (mut records, bits) =
+                    parse_jt9_wav(&stdout, utc, &self.slice, self.dial_hz, self.mode)?;
+                self.callsigns
+                    .process(&mut records, bits, &slot.pcm, cancel);
+                Ok(records)
+            });
         let cleanup = fs::remove_file(&wav);
         match result {
             Err(error) => Err(error),
@@ -337,7 +345,7 @@ impl Jt9Backend {
         &self,
         path: &Path,
         basename: &str,
-        slot: Slot,
+        slot: &Slot,
         cancel: &Cancel,
     ) -> Result<String> {
         let mut writer = hound::WavWriter::create(
@@ -349,7 +357,7 @@ impl Jt9Backend {
                 sample_format: hound::SampleFormat::Int,
             },
         )?;
-        for sample in slot.pcm {
+        for &sample in &slot.pcm {
             writer.write_sample(sample)?;
         }
         writer.finalize()?;
@@ -363,6 +371,7 @@ impl Jt9Backend {
         let mut command = Command::new(&self.executable);
         command
             .current_dir(self.workdir.path())
+            .env("TDIGI_PAYLOAD77", "1")
             .args([
                 self.mode.jt9_flag(),
                 "-p",
@@ -393,10 +402,10 @@ fn parse_jt9_wav(
     slice: &str,
     dial_hz: i64,
     mode: Mode,
-) -> Result<Vec<Decode>> {
-    let records = parse_jt9_mode(stdout, slot_utc, slice, dial_hz, mode)?;
+) -> Result<(Vec<Decode>, Vec<Option<u128>>)> {
+    let (records, bits) = parse_rows(stdout, slot_utc, slice, dial_hz, mode)?;
     validate_wav_offsets(&records)?;
-    Ok(records)
+    Ok((records, bits))
 }
 
 pub(crate) fn run_decoder(
@@ -1012,6 +1021,19 @@ pub fn parse_jt9_mode(
     dial_hz: i64,
     mode: Mode,
 ) -> Result<Vec<Decode>> {
+    let (mut records, bits) = parse_rows(stdout, slot_utc, slice, dial_hz, mode)?;
+    crate::callsigns::Callsigns::default().process(&mut records, bits, &[], &Cancel::default());
+    Ok(records)
+}
+
+fn parse_rows(
+    stdout: &str,
+    slot_utc: OffsetDateTime,
+    slice: &str,
+    dial_hz: i64,
+    mode: Mode,
+) -> Result<(Vec<Decode>, Vec<Option<u128>>)> {
+    let mut payloads = Vec::new();
     if !mode.is_jt9() {
         return Err("not a jt9 mode".into());
     }
@@ -1052,6 +1074,16 @@ pub fn parse_jt9_mode(
         if message.is_empty() {
             return Err("invalid jt9 message".into());
         }
+        let (line, bits) = if line.len() == 142 && line.as_bytes()[64] == b' ' {
+            let payload = &line[65..];
+            if !payload.bytes().all(|b| matches!(b, b'0' | b'1')) {
+                return Err("invalid jt9 payload".into());
+            }
+            (&line[..64], Some(u128::from_str_radix(payload, 2)?))
+        } else {
+            (line, None)
+        };
+        payloads.push(bits);
         // The optional fixed-width AP annotation is outside the message.
         if line.len() > 64 || (line.len() > 61 && line.as_bytes()[61] != b' ') {
             return Err(format!("unexpected jt9 annotation: {line:?}").into());
@@ -1079,7 +1111,7 @@ pub fn parse_jt9_mode(
         )
         .into());
     }
-    Ok(records)
+    Ok((records, payloads))
 }
 
 // Both decoders use Fortran I4,F5.1,I5. Only leading spaces are padding.
@@ -1119,6 +1151,7 @@ mod tests {
     #[test]
     fn jt9_utc_range_is_checked_before_parsing_or_running_the_decoder() {
         let mut backend = Jt9Backend {
+            callsigns: Default::default(),
             executable: PathBuf::new(),
             workdir: tempfile::tempdir().unwrap(),
             slice: "rx".into(),
@@ -1235,7 +1268,7 @@ mod tests {
                 )
             };
             let wav = |stdout: &str| parse_jt9_wav(stdout, UTC, "slice", 0, mode);
-            let records = wav(&output(5999, 2)).unwrap();
+            let (records, _) = wav(&output(5999, 2)).unwrap();
             assert_eq!(records.len(), 2);
             assert_eq!(records[1].df_hz, 5999);
             for hz in [6000, 12345] {

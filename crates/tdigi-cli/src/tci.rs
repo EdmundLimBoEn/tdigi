@@ -106,6 +106,7 @@ impl Send {
                 "The sending callsign must match station.call in the settings file.".into(),
             );
         }
+        tdigi_core::callsigns::Callsigns::open().remember_message(message.as_str());
         let settings =
             Settings::from_source(profile.source.as_ref().ok_or("Select a TCI source.")?)?;
         let radio = Transmitter::new(settings, self.frequency)?;

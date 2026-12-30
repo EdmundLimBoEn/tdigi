@@ -1234,6 +1234,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "esftx"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5db25431fd291cc84b6a34ef1c044a0d20579fca4054c1b39db3c7a34d9cb8e9"
+
+[[package]]
 name = "event-listener"
 version = "5.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4714,6 +4720,7 @@ dependencies = [
  "cc",
  "cpal",
  "dirs",
+ "esftx",
  "hound",
  "httparse",
  "libc",

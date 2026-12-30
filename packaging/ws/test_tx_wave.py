@@ -41,6 +41,31 @@ class TxWaveTest(unittest.TestCase):
                 )
                 self.assertIn(message, decoded.stdout)
 
+    def test_unwhitened_contest_payload(self):
+        # WSJT-X ft8code "<PA9XYZ> <G4ABC> 580256 KP40HU"
+        bits = "10000111101100101010110110010100110110001000000000101010111011110110111100101"
+        for mode in (8, 4):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                raw = root / "audio.raw"
+                subprocess.run(
+                    [JT9, "--tdigi-tx-wave", str(mode), "<PA9XYZ> <G4ABC> 580256 KP40HU",
+                     "1500", "0.5", raw], check=True, timeout=30,
+                )
+                wav = root / "261205_000000.wav"
+                slot = 180000 if mode == 8 else 90000
+                with wave.open(str(wav), "wb") as output:
+                    output.setparams((1, 2, 12000, slot, "NONE", "not compressed"))
+                    output.writeframes((bytes(12000) + raw.read_bytes()).ljust(2 * slot, b"\0"))
+                decoded = subprocess.run(
+                    [JT9, "-8" if mode == 8 else "-5", "-d", "2", "-w", "0", wav],
+                    cwd=root, env=dict(os.environ, TDIGI_PAYLOAD77="1"),
+                    text=True, capture_output=True, check=True, timeout=30,
+                )
+                row, = [line for line in decoded.stdout.splitlines() if "KP40HU" in line]
+                self.assertEqual(row[24:61].strip(), "<...> <...> 580256 KP40HU")
+                self.assertEqual(row[64:], " " + bits)
+
     def test_rejects_lossy_or_invalid_input(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "audio.raw"

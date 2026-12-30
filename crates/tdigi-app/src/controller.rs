@@ -594,6 +594,7 @@ fn discover_jt9(
 
 #[derive(Default)]
 struct Inner {
+    callsigns: tdigi_core::callsigns::Callsigns,
     state: Snapshot,
     catalog: Catalog,
     applied: Option<Applied>,
@@ -719,6 +720,7 @@ impl Inner {
             }
         }
         let station = &self.settings.station;
+        self.callsigns.set_station(&station.call);
         let consent = &self.settings.reporting.psk_reporter;
         let enabled = !self.closing && consent.eligible(station);
         self.reporter
@@ -1390,6 +1392,10 @@ impl Controller {
         }
     }
 
+    pub fn callsigns(&self) -> tdigi_core::callsigns::Callsigns {
+        self.0.lock().unwrap().callsigns.clone()
+    }
+
     /// Announce a logged contact to WSJT-X UDP listeners (types 5 and 12).
     /// Blank My Call / My Grid are filled from Station Details.
     pub fn log_qso(
@@ -1406,6 +1412,8 @@ impl Controller {
         qso.dx_call = qso.dx_call.trim().to_ascii_uppercase();
         qso.validate()
             .map_err(|e| CommandError::new("Config", e, Some("qso")))?;
+        inner.callsigns.remember(&qso.dx_call);
+        inner.callsigns.remember(&qso.my_call);
         inner
             .wsjtx
             .log_qso(qso)
@@ -1952,6 +1960,7 @@ impl Controller {
 
     pub fn configure_startup(&self, settings_path: PathBuf) {
         let mut inner = self.0.lock().unwrap();
+        inner.callsigns = tdigi_core::callsigns::Callsigns::open();
         match SettingsFile::load_desktop(&settings_path, None) {
             Ok(file) => {
                 inner.settings = file.settings.clone();
@@ -2297,7 +2306,8 @@ impl Controller {
             plan.config.depth,
             cancel,
         )
-        .map_err(|e| CommandError::new("Decoder", e, None))?;
+        .map_err(|e| CommandError::new("Decoder", e, None))?
+        .with_callsigns(self.callsigns());
         {
             let mut inner = self.0.lock().unwrap();
             let state = &mut inner.state;
@@ -2597,7 +2607,9 @@ impl Controller {
     ) -> Result<SessionStats, CommandError> {
         use tdigi_core::source::multi_kiwi::{MultiKiwiEvent, MultiKiwiSource};
         plan.config.source = plan.connection_source();
-        let source = MultiKiwiSource::from_runtime(&plan.config).map_err(settings_error)?;
+        let source = MultiKiwiSource::from_runtime(&plan.config)
+            .map_err(settings_error)?
+            .with_callsigns(self.callsigns());
         let slices: Vec<_> = source
             .plans()
             .iter()
