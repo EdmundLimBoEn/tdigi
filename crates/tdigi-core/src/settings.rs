@@ -114,6 +114,11 @@ pub enum TransmitPtt {
     Ic7760,
     #[serde(deserialize_with = "deserialize_empty_variant")]
     Ic705,
+    #[serde(rename = "xiegu-g90")]
+    XieguG90 {
+        #[serde(default, deserialize_with = "strict_bool")]
+        rts: bool,
+    },
     #[serde(deserialize_with = "deserialize_empty_variant")]
     Openhpsdr,
     #[serde(deserialize_with = "deserialize_empty_variant")]
@@ -2036,6 +2041,22 @@ mod tests {
             line: SerialPttLine::Rts,
         });
         assert!(settings.normalize_validate().is_err());
+    }
+
+    #[test]
+    fn g90_ptt_defaults_to_cat_and_round_trips_rts_without_enabling_tx() {
+        let yaml = "version: 1\nswl: true\ntransmit:\n  ptt:\n    kind: xiegu-g90\n";
+        for (suffix, rts) in [("", false), ("    rts: true\n", true)] {
+            let settings = Settings::parse(&format!("{yaml}{suffix}")).unwrap();
+            assert_eq!(settings.transmit.ptt, Some(TransmitPtt::XieguG90 { rts }));
+            assert!(!settings.transmit.enabled);
+            assert_eq!(
+                Settings::parse(&encoded(&settings)).unwrap().transmit,
+                settings.transmit
+            );
+        }
+        assert!(Settings::parse(&format!("{yaml}    port: COM1\n")).is_err());
+        assert!(Settings::parse(&format!("{yaml}    rts: 1\n")).is_err());
     }
 
     fn unit_ptt_kinds() -> [(&'static str, TransmitPtt); 6] {

@@ -17,6 +17,22 @@
 | Raw IQ is unavailable for audio input / Raw IQ is unavailable for WAV input | Unsupported source |
 | Recording writer panicked / WAV size limit reached | Writer errors |
 
+## Xiegu G90
+
+| Context | English placeholder |
+| --- | --- |
+| Preset and status | Xiegu G90 · Following Xiegu G90 in USB-D · Untested on hardware |
+| Setup | Untested on hardware. Connect ACC on the body and COMM on the head. Receive first in USB-D. Test PTT at low power into a dummy load. |
+| Manual override | Check the detected pair or choose the audio input and CAT port manually for CE-19. |
+| Discovery | Find DE-19 · Looking for a DE-19… · Possible DE-19 found. Check both devices before starting. · No unique DE-19 pair. Choose the audio input and CAT port manually. |
+| TX settings | Xiegu G90 transmit · PTT method · CAT · RTS on CAT port · Enable G90 PTT |
+| TX reminder | Untested on hardware. Check the output, simplex and USB-D. Verify release into a dummy load. |
+| CAT | The radio did not identify as a Xiegu G90. Check the CAT port and address. · Use the selected G90 VFO. · G90 frequency must be between 500 kHz and 30 MHz. |
+| Mode | Cannot verify G90 USB-D. Check U-D support and firmware before restarting. · Invalid mode reply. · Return the G90 to receive before changing mode. · Choose mono audio for the Xiegu G90. |
+| TX checks | Check G90 dial, simplex and USB-D. · PTT deadline elapsed |
+| CLI | xiegu-g90 (untested on hardware, DE-19 auto-detect) · Two hexadecimal digits overriding the CI-V preset address · Xiegu G90 is untested on hardware. Following the dial in USB-D. |
+| CLI discovery | No unique DE-19 pair. Specify --cat-port and --device. · Specify both --cat-port and --device to override DE-19 detection. · Native CAT requires --cat-port. |
+
 ## CLI audio input discovery
 
 | Key | Placeholder | Context |

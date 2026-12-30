@@ -956,6 +956,12 @@ fn select_runtime(settings: &Settings, plan: Applied) -> Result<(Applied, Settin
         return Ok((plan.with_settings(&candidate)?, candidate));
     }
     let mut candidate = settings.clone();
+    if tdigi_core::radio::registry::usb_audio::native_model(&plan.config.source)
+        == Some(tdigi_core::radio::native::Model::XieguG90)
+    {
+        candidate.transmit.enabled = false;
+        candidate.transmit.ptt = None;
+    }
     candidate.imported_config = None;
     let dial = plan.requested().dial_hz;
     if plan.config.source.is_live()
@@ -1057,13 +1063,15 @@ impl Controller {
         let effective = state.effective.as_ref().ok_or_else(unavailable)?;
         let request = state.session_requested.as_ref().ok_or_else(unavailable)?;
         let dial = effective.dial_hz;
-        if matches!(effective.readback, "ic705" | "nativeCat")
-            && (effective.readback != "ic705"
-                || !matches!(
-                    inner.settings.transmit.ptt,
-                    Some(tdigi_core::settings::TransmitPtt::Ic705)
-                ))
-        {
+        use tdigi_core::settings::TransmitPtt;
+        let matched = match (effective.readback, &inner.settings.transmit.ptt) {
+            ("ic705", Some(TransmitPtt::Ic705))
+            | ("xiegu-g90", Some(TransmitPtt::XieguG90 { .. })) => true,
+            ("nativeCat" | "ic705" | "xiegu-g90", _)
+            | (_, Some(TransmitPtt::XieguG90 { .. } | TransmitPtt::Ic705)) => false,
+            _ => true,
+        };
+        if !matched {
             return Err(CommandError::new(
                 "Transmit",
                 tdigi_core::transmit::text::PTT_UNAVAILABLE,
@@ -2245,6 +2253,9 @@ impl Controller {
             },
             readback: match requested.source {
                 _ if native_model == Some(tdigi_core::radio::native::Model::Ic705) => "ic705",
+                _ if native_model == Some(tdigi_core::radio::native::Model::XieguG90) => {
+                    "xiegu-g90"
+                }
                 _ if native_model.is_some() => "nativeCat",
                 _ if tci.is_some() => "tci",
                 _ if source.tracks_dial() => {
@@ -2396,7 +2407,7 @@ impl Controller {
                         if inner.state.effective.as_ref().is_some_and(|e| {
                             matches!(
                                 e.readback,
-                                "rigctld" | "flrig" | "tci" | "nativeCat" | "ic705"
+                                "rigctld" | "flrig" | "tci" | "nativeCat" | "ic705" | "xiegu-g90"
                             )
                         }) {
                             let state = &mut inner.state;

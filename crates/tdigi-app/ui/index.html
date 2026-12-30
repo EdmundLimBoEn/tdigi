@@ -172,6 +172,7 @@
         <label for="usb-radio">Radio preset</label>
         <select id="usb-radio">
           <option value="">Manual dial or rigctld</option>
+          <option value="xiegu-g90">Xiegu G90</option>
           <option value="ic705">Icom IC-705</option><option value="ic7300">Icom IC-7300</option>
           <option value="ic7610">Icom IC-7610</option><option value="ic9700">Icom IC-9700</option>
           <option value="ic905">Icom IC-905</option>
@@ -181,8 +182,13 @@
           <option value="k4">Elecraft K4</option><option value="kx3">Elecraft KX3</option>
         </select>
         <fieldset id="native-cat" hidden disabled>
-          <p>Disable serial keying and USB SEND before connecting. Use VFO A or Main and turn off automatic CAT updates.</p>
+          <p id="native-advice">Disable serial keying and USB SEND before connecting. Use VFO A or Main and turn off automatic CAT updates.</p>
           <p id="native-route"></p>
+          <div id="g90-setup" hidden>
+            <p>Untested on hardware. Connect ACC on the body and COMM on the head. Receive first in USB-D. Test PTT at low power into a dummy load.</p>
+            <p id="g90-match" role="status"></p>
+            <button id="g90-detect" type="button">Find DE-19</button>
+          </div>
           <label for="native-port">CAT serial port</label>
           <input id="native-port" list="serial-ports" required spellcheck="false">
           <label for="native-baud">Baud rate</label>
@@ -301,10 +307,15 @@
       <label for="audio-output">Output:</label>
       <select id="audio-output"></select>
       <fieldset id="ic705-tx" hidden>
-        <legend>IC-705 transmit</legend>
-        <p>Use USB-D, USB modulation, simplex and a 3-minute timeout. Verify the output on a dummy load.</p>
+        <legend id="native-tx-title">IC-705 transmit</legend>
+        <p id="ic705-advice">Use USB-D, USB modulation, simplex and a 3-minute timeout. Verify the output on a dummy load.</p>
         <label for="ic705-output">Transmit audio output</label><select id="ic705-output"></select>
-        <label><input type="checkbox" id="ic705-enable"> Enable IC-705 CAT PTT</label>
+        <div id="g90-ptt" hidden>
+          <p>Untested on hardware. Check the output, simplex and USB-D. Verify release into a dummy load.</p>
+          <label for="g90-method">PTT method</label>
+          <select id="g90-method"><option value="cat">CAT</option><option value="rts">RTS on CAT port</option></select>
+        </div>
+        <label><input type="checkbox" id="ic705-enable"> <span id="native-enable-label">Enable IC-705 CAT PTT</span></label>
       </fieldset>
       <p id="audio-device-status" role="status"></p>
     </section>
