@@ -70,7 +70,7 @@ tdigi-desktop --replay "$fixture/replay.yaml"
 
 Expect two rows in FT8 (`CQ K1ABC FN42`, `K1ABC W9XYZ -12`) and two
 in FT4 (`CQ K2ABC FN31`, `K2ABC W1XYZ -09`). The other panels show
-Inactive. The 20 m chip and both markers should match the captured
+“Not in this band plan”. The 20 m chip and both markers should match the captured
 frequencies. The SWL banner should remain visible throughout replay.
 Arm and Stop controls can be visible, but replay cannot authorize a
 transmission. Close the replay and choose the live source in Settings
