@@ -179,7 +179,7 @@ def assert_layout(data, expected_slices, expected_band):
     assert "UTC" in layout["status"] and "SGT" in layout["status"] and "Center" in layout["status"], layout
     controls = layout["txControls"]
     ids = [control.split('id="', 1)[1].split('"', 1)[0] if 'id="' in control else control for control in controls]
-    required = {"tx-arm", "tx-stop", "tx-stop-dialog", "g90-method"}
+    required = {"tx-arm", "tx-stop", "tx-stop-dialog", "g90-method", "contact-frequency"}
     allowed = required | {"tx-send", "ic705-output", "ic705-enable"}
     assert required <= set(ids) and set(ids) <= allowed and len(ids) == len(set(ids)), controls
 
