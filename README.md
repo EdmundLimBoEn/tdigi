@@ -26,8 +26,10 @@ The Debian, Arch, Windows and Apple Silicon macOS desktop packages enable
 SoapySDR. The Linux AppImage omits it. To use an RTL-SDR through SoapySDR
 on a Mac, run `brew install soapysdr soapyrtlsdr` first.
 
-The IC-7760 driver uses CI-V and receive audio. Testing on a physical
-radio is still pending. See the [IC-7760 hardware checklist](docs/radios/IC-7760-CHECKLIST.md).
+For the IC-7760, choose controller CI-V and receive audio or the experimental
+[RF deck USB 3 I/Q source](docs/radios/IC-7760.md#rf-deck-usb-3-probe-hardware-unverified).
+Run `tdigi probe ic7760-iq` first, then `tdigi m1 live --source ic7760-iq`.
+Hardware status is **UNVERIFIED**. See the [IC-7760 hardware checklist](docs/radios/IC-7760-CHECKLIST.md).
 
 See [M1 quick start](docs/M1.md) for installation, fixture replay, live configuration and tests, and the [Arch desktop guide](docs/ARCH-TEST.md) for USB receiver setup and live FT8 testing.
 

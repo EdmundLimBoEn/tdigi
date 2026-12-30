@@ -572,3 +572,16 @@ test("G90 pairs DE-19 on selection, locks mono, and accepts manual CE-19 overrid
   assert.equal(sent[1].selection.settings.native.port, "COM2");
   assert.equal(sent[1].selection.settings.native.address, 0x70);
 });
+
+test("IC-7760 Main IQ needs no audio, serial or transmit settings", async t => {
+  const { settings, sent, submit, el } = picker(t, "ic7760-iq");
+  assert.equal(submit.disabled, false);
+  await settings.selectSource();
+  assert.deepEqual(sent, [{ selection: { type: "ic7760-iq" }, expectedRevision: 7 }]);
+  settings.loadReceiver({ requested: { source: "ic7760-iq", label: "Main", rateHz: 1920000, centerHz: 14074000, offsetHz: 0 },
+    phase: "running", sessionRequested: { source: "ic7760-iq", rateHz: 1920000, centerHz: 7074000, offsetHz: 0 } });
+  assert.equal(el("center-input").readOnly, true);
+  assert.equal(el("center-input").valueAsNumber, 7074000);
+  assert.equal(el("rate-input").readOnly, true);
+  assert.equal(el("gain-fields").hidden, true);
+});

@@ -4780,6 +4780,7 @@ dependencies = [
  "serialport",
  "soapysdr",
  "soapysdr-sys",
+ "tdigi-ic7760-iq",
  "tempfile",
  "time",
  "tungstenite",

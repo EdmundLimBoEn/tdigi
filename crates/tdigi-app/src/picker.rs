@@ -64,6 +64,8 @@ impl From<GainSetting> for SoapyGain {
     deny_unknown_fields
 )]
 pub enum Selection {
+    #[serde(rename = "ic7760-iq")]
+    Ic7760Iq {},
     File {
         config_path: PathBuf,
     },
@@ -621,6 +623,10 @@ impl Applied {
                 };
                 Self::new(receive_plan(source, 0), None)
             }
+            Selection::Ic7760Iq {} => Self::new(
+                receive_plan(tdigi_core::radio::registry::ic7760_iq::source(), 0),
+                None,
+            ),
             Selection::Ic7760 {
                 port,
                 virtual_port,
@@ -844,6 +850,18 @@ impl Applied {
                     settings.0["device"].as_str().unwrap_or("default"),
                     settings.0["channel"].as_str().unwrap_or("mono")
                 ),
+                *rate,
+                *freq_hz,
+                None,
+            ),
+            Source::Driver {
+                driver,
+                rate,
+                freq_hz,
+                ..
+            } if driver == "ic7760-iq" => (
+                "ic7760-iq",
+                tdigi_core::radio::registry::ic7760_iq::LABEL.into(),
                 *rate,
                 *freq_hz,
                 None,

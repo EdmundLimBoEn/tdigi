@@ -29,6 +29,16 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
           key: tdigi-macos-arm64-1.100.1-${{ hashFiles('Cargo.lock') }}
+      - name: Build standalone IC-7760 probe
+        run: |
+          CARGO_BUILD_JOBS=4 nice cargo build --release --locked -p tdigi-ic7760-iq
+          lipo "$CARGO_TARGET_DIR/release/tdigi-iq-probe" -verify_arch arm64
+          bash packaging/iq-probe.sh aarch64-apple-darwin "$CARGO_TARGET_DIR/release/tdigi-iq-probe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tdigi-iq-probe-macos-arm64
+          path: dist/tdigi-iq-probe-aarch64-apple-darwin.tar.gz
+          if-no-files-found: error
       - uses: oven-sh/setup-bun@v2
       - name: Build and test WS decoder
         run: |

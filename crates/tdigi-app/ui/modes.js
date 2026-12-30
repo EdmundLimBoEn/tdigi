@@ -50,7 +50,7 @@ export const bandFor = (bands, hz) => bands.find(band => hz >= band.lowHz && hz 
 
 export function canSelectBand(state) {
   const plan = state?.requested;
-  if (!plan || plan.source === "file" || plan.live === false) return false;
+  if (!plan || plan.source === "file" || plan.source === "ic7760-iq" || plan.live === false) return false;
   if (state.phase === "running" && state.listen?.tuningCapability === "fixed") return false;
   return !active(state) || Object.keys(state.kiwiSlices ?? {}).length === 0;
 }

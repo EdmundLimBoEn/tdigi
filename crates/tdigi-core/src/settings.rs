@@ -1216,6 +1216,9 @@ impl Settings {
         Ok(match source {
             Source::File { .. } => return Err("Band presets require a live source".into()),
             Source::Ic7760 { .. } => return Err(BAND_AUDIO_INPUT.into()),
+            Source::Driver { driver, .. } if driver == "ic7760-iq" => {
+                return Err("Tune Main on the IC-7760 and select a slice offset.".into());
+            }
             Source::Driver { driver, .. } if matches!(driver.as_str(), "usbAudio" | "tci") => {
                 return Err(BAND_AUDIO_INPUT.into());
             }
@@ -1343,6 +1346,9 @@ impl Settings {
                 slices
             }
             ReceivePlan::Band { meters } => {
+                if matches!(&source, Source::Driver { driver, .. } if driver == "ic7760-iq") {
+                    return Err("Tune Main on the IC-7760 and select a slice offset.".into());
+                }
                 if !source.is_live() {
                     return Err("Band presets require a live source".into());
                 }

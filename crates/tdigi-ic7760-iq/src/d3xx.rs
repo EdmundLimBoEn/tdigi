@@ -30,7 +30,7 @@ struct Driver {
 // The receiver exclusively owns this synchronous handle, including during Drop.
 unsafe impl Send for Driver {}
 
-fn load(out: &mut dyn Write) -> Result<Library> {
+fn paths() -> Vec<PathBuf> {
     #[cfg(windows)]
     let defaults =
         [
@@ -42,12 +42,27 @@ fn load(out: &mut dyn Write) -> Result<Library> {
         PathBuf::from("/usr/local/lib/libftd3xx.dylib"),
         PathBuf::from("/opt/homebrew/lib/libftd3xx.dylib"),
     ];
-    let paths = match std::env::var_os("TDIGI_D3XX_LIBRARY") {
+    match std::env::var_os("TDIGI_D3XX_LIBRARY") {
         Some(path) => vec![PathBuf::from(path)],
         None => defaults.to_vec(),
-    };
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn report(out: &mut dyn Write) -> Result<()> {
+    for path in paths() {
+        if path.is_file() {
+            writeln!(out, "FTD3XX.dll found: {}", path.display())?;
+        } else {
+            writeln!(out, "FTD3XX.dll not found at {}. {INSTALL}", path.display())?;
+        }
+    }
+    Ok(())
+}
+
+fn load(out: &mut dyn Write) -> Result<Library> {
     let mut failures = vec![];
-    for path in paths {
+    for path in paths() {
         if !path.is_absolute() {
             return Err("TDIGI_D3XX_LIBRARY must be an absolute path".into());
         }
@@ -77,6 +92,11 @@ pub(super) fn open(out: &mut dyn Write) -> Result<Box<dyn Transport>> {
     let mut handle = std::ptr::null_mut();
     // All symbols come from the same library, retained until after FT_Close.
     unsafe {
+        let list =
+            lib.get::<unsafe extern "system" fn(*mut c_ulong) -> u32>(b"FT_CreateDeviceInfoList")?;
+        let mut count = 0;
+        check("FT_CreateDeviceInfoList", list(&mut count))?;
+        writeln!(out, "D3XX enumerated {count} device(s)")?;
         let create = lib.get::<Create>(b"FT_Create")?;
         let close = *lib.get::<Close>(b"FT_Close")?;
         let read = *lib.get::<Pipe>(b"FT_ReadPipe")?;

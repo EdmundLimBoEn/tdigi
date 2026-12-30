@@ -28,6 +28,7 @@ impl Receiver {
             Source::Soapy { .. } => ("soapy", "driver"),
             Source::RtlTcp { .. } => ("rtl_tcp", "requested"),
             Source::WebSdr { .. } => ("web_sdr", "requested"),
+            Source::Driver { driver, .. } if driver == "ic7760-iq" => ("ic7760-iq", "driver"),
             Source::Driver { .. } => ("driver", "requested"),
             Source::Ic7760 { .. } => ("ic7760", "driver"),
         };

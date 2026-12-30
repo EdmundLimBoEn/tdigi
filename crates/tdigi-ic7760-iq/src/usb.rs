@@ -57,13 +57,13 @@ fn find(out: &mut dyn Write) -> Result<Option<DeviceInfo>> {
 }
 
 #[cfg(windows)]
-pub(super) fn open(out: &mut dyn Write) -> Result<Box<dyn Transport>> {
+pub(super) fn inspect(out: &mut dyn Write) -> Result<()> {
     if let Some(info) = find(out)?
         && let Err(e) = describe(&info, out)
     {
         writeln!(out, "USB descriptors unavailable: {e}")?;
     }
-    d3xx::open(out)
+    Ok(())
 }
 
 #[cfg(not(windows))]
