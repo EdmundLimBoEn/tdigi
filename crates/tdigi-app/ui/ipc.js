@@ -920,8 +920,8 @@ async function settingsChecks() {
   await settingsApply();
   el("dismiss").click();
   await settingsCheckpoint("stopped-colors");
-  await drawer.open();
-  el("tab-advanced").click();
+  el("panes").click();
+  await waitFor(() => drawer.preferences.activeTab === "panes" && !drawer.busy, "Panes ready");
   for (const id of ["mode-visible-2","mode-visible-3","mode-visible-4"]) el(id).click();
   await settingsApply();
   await settingsCheckpoint("dx-hidden-settings");

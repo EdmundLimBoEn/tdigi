@@ -382,6 +382,7 @@ export class StationPreferences {
 
   updateControls(receiving, busy) {
     this.receiving = receiving;
+    el("panes-locked").hidden = !receiving;
     this.busy = busy;
     for (const id of ["iaru-region","decode-depth","frequency-reset","audio-output","ic705-enable","ic705-output"]) el(id).disabled = receiving || busy;
     for (const [index] of modeChoices.entries()) el("mode-visible-" + index).disabled = receiving || busy;

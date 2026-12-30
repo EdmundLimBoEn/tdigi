@@ -171,6 +171,7 @@ try:
     assert not all_feed["panes"]["JS8Call"]["hidden"] and all_feed["panes"]["FT8"]["width"]>0
     assert all(hidden_feed["panes"][mode]["hidden"] for mode in ("JS8Call","Olivia","RTTY"))
     assert hidden_feed["panes"]["FT8"]["height"]>all_feed["panes"]["FT8"]["height"]
+    assert settings_obs["dx-hidden-settings"]["observation"]["tab"]=="panes"
     assert settings_obs["dx-hidden-settings"]["observation"]["preferences"]["settings"]["decode"]["hidden_modes"]==["JS8Call","OLIVIA","RTTY"]
     reporting=settings_obs["reporting"]["observation"]["preferences"]["reporter"]
     assert reporting["enabled"] and reporting["sent"]>0 and datagrams,reporting
@@ -209,6 +210,10 @@ try:
     assert any(row.get("award") == "award_entity" for row in settings_obs["award-feed"]["observation"]["rows"])
     assert ft4_only["state"]["listen"]["error"] and ft4_only["observation"]["audioErrorStatus"],ft4_only["state"]["listen"]
     restart=settings_run(["restart","done"],False)["restart"]["observation"]
+    for mode in ("JS8Call", "Olivia", "RTTY"):
+        pane = restart["panes"][mode]
+        assert pane["hidden"] and pane["width"] == pane["height"] == 0, pane
+    assert restart["panes"]["FT8"]["height"] > all_feed["panes"]["FT8"]["height"]
     assert restart["call"]=="K1ABC" and restart["grid"]=="FN42hn"
     assert not restart["preferences"]["reporter"]["enabled"]
     assert restart["preferences"]["clockSync"]=="unavailable"

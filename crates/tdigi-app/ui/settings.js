@@ -86,6 +86,7 @@ export class ReceiverSettings {
     this.qrz = new QrzSettings(invoke);
     this.pollTimer = null;
 
+    el("panes").onclick = () => this.open("panes");
     el("settings").onclick = () => this.open();
     el("dismiss").onclick = () => el("drawer").close();
     el("drawer").addEventListener("keydown", event => {
@@ -104,7 +105,7 @@ export class ReceiverSettings {
       this.scanRevision++;
       clearInterval(this.pollTimer);
       this.pollTimer = null;
-      el("settings").focus();
+      (this.opener ?? el("settings")).focus();
     });
     const tci = write => this.perform(async () => {
       const sessionId = this.getState().sessionId;
@@ -208,7 +209,7 @@ export class ReceiverSettings {
       .filter(node => node.tabIndex >= 0 && !node.matches(":disabled") && node.getClientRects().length);
   }
 
-  async open() {
+  async open(tab = "general") {
     const state = this.getState();
     if (!state) return;
     this.showError(null);
@@ -216,8 +217,10 @@ export class ReceiverSettings {
     el("source-picker").open = !state.requested;
     this.refresh();
     this.preferences.draft = null;
-    this.preferences.tab("general");
+    this.opener = el(tab === "panes" ? "panes" : "settings");
+    this.preferences.tab(tab);
     el("drawer").showModal();
+    if (tab === "panes") el("tab-panes").focus();
     void this.qrz.open();
     await this.perform(async () => {
       if (this.sourceManifestKey === null) this.setSourceManifests(await this.invoke("radio_manifests"));
@@ -432,7 +435,7 @@ export class ReceiverSettings {
       this.tciSession = state?.sessionId;
       el("tci-state").textContent = el("tci-frequency").value = el("tci-modulation").value = "";
     }
-    el("settings").disabled = !state || this.busy;
+    el("panes").disabled = el("settings").disabled = !state || this.busy;
     el("soapy-unavailable").hidden = native || kind !== "soapy";
     el("kind").disabled = this.busy;
     el("openhpsdr-hint").hidden = kind !== "openhpsdr";
