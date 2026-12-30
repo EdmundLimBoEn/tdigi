@@ -1,4 +1,5 @@
-import { HighlightReducer } from "./highlights.js";
+import { sharedColumns } from "./history.js";
+import { HighlightReducer, customColors } from "./highlights.js";
 import { modes, configuredSlices, plannedSlices, sessionPlan, modeKey, freq, groupedFreq } from "./modes.js";
 
 const formatter = timeZone => new Intl.DateTimeFormat("en-GB", {
@@ -44,7 +45,7 @@ function textLines(records) {
           || start - line.lastStamp > gap || record.segment !== line.segment
           || (record.fragmentIndex != null && record.fragmentIndex !== line.lastFragment + 1)
           || record.dialHz !== line.dialHz || Math.abs(record.dfHz - line.dfHz) > 100) {
-        line = { ...record, message: "" };
+        line = { ...record, lineIndex: i, message: "" };
         lines.push(line);
         latest.set(record.slice, line);
       } else if (pendingSpaces.has(record.slice)) {
@@ -148,6 +149,7 @@ export class Feed {
     const hiddenModes = new Set(this.preferences?.settings.decode?.hidden_modes ?? []);
     const columns = this.preferences?.settings.decode?.columns ?? {call:true,entity:true,prefix:false,distance:true,bearing:false};
     const hidden = mode => hiddenModes.has(mode === "oli" ? "OLIVIA" : modes.find(item => item.key === mode)?.name);
+    this.history?.begin(hidden, columns);
     for (const [mode, panel] of this.panels) {
       panel.pane.hidden = hidden(mode);
       for (const cell of panel.head.children ?? []) if (cell.className in columns) cell.hidden = !columns[cell.className];
@@ -162,7 +164,9 @@ export class Feed {
         (sessionPlan(state)?.source === "file" || sessionPlan(state)?.live === false || !sessionPlan(state)?.source || configured.some(slice => slice.dialHz === record.dialHz)));
       const lines = continuous(mode) ? textLines(retained) : retained;
       // CQ is a message-based filter, not a filter on continuous text.
-      const visible = this.filter.value === "cq" && !continuous(mode) ? lines.filter(cq) : lines;
+      this.history?.records.push(...lines);
+      const visible = this.filter.value === "mine" ? lines.filter(r => this.highlights.flagsFor(r, call).own_call)
+        : this.filter.value === "cq" && !continuous(mode) ? lines.filter(cq) : lines;
       panel.pane.dataset.slices = configured.map(slice => slice.name).join(",");
       const pauseLabels = {outsideUsableSpan: "Outside usable span", centreUnverified: "Centre unverified"};
       const paused = configured.filter(slice => pauseLabels[slice.phase]);
@@ -183,6 +187,11 @@ export class Feed {
       panel.meta.title = panel.meta.textContent;
       panel.engine.textContent = configured.length ? "engine: " + [...new Set(configured.map(slice => slice.decoder))].join(", ") : "";
       panel.engine.title = configured.length && ["ft8", "ft4"].includes(mode) ? state.effective?.decoderPath ?? "" : "";
+      if (this.history?.hidden.has(mode) || (this.history?.mode && this.history.mode !== mode)) {
+        panel.body.replaceChildren();
+        continue;
+      }
+      const combined = this.history && !this.history.mode;
       const fragment = document.createDocumentFragment();
       for (const record of [...visible].reverse()) {
         this.rowsBuilt = (this.rowsBuilt ?? 0) + 1;
@@ -195,9 +204,7 @@ export class Feed {
           if (highlight.rule.startsWith("award_")) row.dataset.award = highlight.rule;
           if (highlight.fg && highlight.bg) {
             row.dataset.highlight = highlight.rule;
-            const defaults = {cq:["#86efac","#123326"],own_call:["#fda4af","#3f1320"],new_grid:["#fdba74","#3a2710"],new_dxcc:["#fdba74","#3a2710"]};
-            const [fg,bg] = defaults[highlight.rule];
-            if (highlight.fg.toLowerCase() !== fg || highlight.bg.toLowerCase() !== bg) row.dataset.customHighlight = "true";
+            if (customColors(highlight)) row.dataset.customHighlight = "true";
             row.style.setProperty("--highlight-fg",highlight.fg);
             row.style.setProperty("--highlight-bg",highlight.bg);
           }
@@ -205,15 +212,18 @@ export class Feed {
         }
         if (record.js8?.complete === false) row.dataset.partial = "true";
         const stamp = new Date(record.slotUtc);
-        for (const [, key] of panel.columns) {
+        for (const [, key] of combined ? sharedColumns : panel.columns) {
           let cell;
-          if (key === "utc" || key === "sgt") {
+          if (key === "mode") {
+            cell = element("td", key, record.mode);
+            cell.title = panel.meta.title;
+          } else if (key === "utc" || key === "sgt") {
             const full = (key === "utc" ? utc : sgt).format(stamp);
-            cell = element("td", key, full.match(/\d{2}:\d{2}:\d{2}/)[0].slice(0,5).replace(":", ""));
+            cell = element("td", key, full.match(/\d{2}:\d{2}:\d{2}/)[0] + (stamp.getMilliseconds() ? "." + String(stamp.getMilliseconds()).padStart(3,"0").replace(/0+$/, "") : ""));
             cell.title = full;
           } else if (key === "fr") {
             const absolute = record.dialHz + (record.mode === "CW" ? record.toneHz ?? record.dfHz : record.dfHz);
-            cell = element("td", key, mode === "ft8" || mode === "ft4" ? String(record.dfHz) : groupedFreq(absolute));
+            cell = element("td", key, combined || mode === "ft8" || mode === "ft4" ? String(absolute - record.dialHz) : groupedFreq(absolute));
             cell.title = freq(absolute);
             cell.dataset.dfHz = record.dfHz;
           } else if (key === "db") {
@@ -227,7 +237,7 @@ export class Feed {
             if (record.dxInfo?.[key]) cell.title = record.dxInfo[key];
           } else if (key === "distance" || key === "bearing") {
             const value = key === "distance" ? record.dxInfo?.distanceKm : record.dxInfo?.bearingDeg;
-            cell = element("td", key, value == null ? "" : (record.dxInfo.approximate ? "~" : "") + value + (key === "bearing" ? "°" : ""));
+            cell = element("td", key, value == null ? "" : (record.dxInfo.approximate ? "~" : "") + (key === "bearing" ? value + "°" : value.toLocaleString("en-US")));
             if (record.dxInfo?.approximate && value != null) cell.title = "Approximate: DXCC country centre";
           } else {
             cell = element("td", key, record.message);
@@ -243,19 +253,14 @@ export class Feed {
           row.append(cell);
         }
         if (record.mode === "CW" && record.confidence != null && record.confidence < .5) row.classList.add("low-confidence");
-        fragment.append(row);
+        this.history?.add(row, record);
+        if (!combined) fragment.append(row);
       }
       panel.empty.hidden = visible.length > 0 || !configured.length;
-      if (!panel.empty.hidden) panel.empty.textContent = lines.length ? "No CQ messages in retained activity" : "No decoded messages yet.";
+      if (!panel.empty.hidden) panel.empty.textContent = !lines.length ? "No decoded messages yet." : this.filter.value === "mine" ? "No messages for my call." : "No CQ messages in retained activity";
       panel.body.replaceChildren(fragment);
     }
-    const shown = modes.filter(mode => !hidden(mode.key) && (mode.key !== "psk" || this.panels.get("psk")?.pane.dataset.active === "true"));
-    const count = Math.max(1, shown.length);
-    const columnCount = count === 1 ? 1 : 2;
-    this.grid.style?.setProperty("--visible-columns", columnCount);
-    this.grid.style?.setProperty("--visible-rows", Math.ceil(count / columnCount));
-    for (const panel of this.panels.values()) panel.pane.style?.setProperty("grid-column", "auto");
-    if (count > 1 && count % 2) this.panels.get(shown.at(-1).key).pane.style?.setProperty("grid-column", "span 2");
+    this.history?.finish();
   }
 
   observe() {

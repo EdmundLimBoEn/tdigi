@@ -1450,3 +1450,29 @@ The command reuses the standard argument parser for missing or invalid values, t
 | `feed.inactive_disabled` | Disabled in Working Frequencies | Saved dial disabled. |
 | `feed.inactive_hidden` | Hidden in settings | Hidden mode pane. |
 | `feed.inactive_receiver` | Receiver starting, Receiver stopping, Receiver stopped, Decoding paused, Waiting for signal capture, Decoder unavailable | Receiver and decoder state. |
+
+
+## Desktop call history
+
+| Key | Placeholder | Context |
+| --- | --- | --- |
+| `desktop.title` | TDIGI | Window title. Total Digital remains the brand tooltip. |
+| `desktop.receiver` | Receiver settings | Source button tooltip. |
+| `desktop.dial` | Edit listening frequency | Opens the frequency field in the audio controls. |
+| `desktop.inspector` | Call history | Toolbar toggle and inspector label. |
+| `desktop.activity` | Activity | Mode and filter navigation. |
+| `desktop.all` | All | Show all visible modes. |
+| `desktop.filter` | Show · All messages · CQ only · My call | Filter label and options. |
+| `desktop.mine_empty` | No messages for my call. | No matching messages in the current mode. |
+| `desktop.columns` | Decode columns | Shortcut to Advanced. |
+| `desktop.panes` | Panes · Visible modes · Decoder settings… | View switches and shortcut to saved decoder settings. |
+| `desktop.zoom` | Zoom out · Zoom in · Reset zoom | Controls next to Full IQ span. |
+| `desktop.span` | {width} kHz | Current visible bandwidth. |
+| `desktop.cursor` | {frequency} Hz | Frequency under the pointer. |
+| `desktop.age` | −{seconds} s | Relative sample time on the waterfall. |
+| `desktop.log_headers` | UTC · SGT · Mode · dB · DT · Hz · Message · Call · DXCC · Prefix · km · Bearing | Unified log. Hz is the offset from the slice dial. |
+| `desktop.selection` | Selected signal | Inspector heading. |
+| `desktop.selection_empty` | Select a message to see station details. | Inspector without a visible message. |
+| `desktop.signal_details` | Freq (Hz) · Grid · Distance · Bearing | Station details. Frequency here is absolute. |
+| `desktop.history` | Heard in this session | Earlier messages for this sender, across modes. |
+| `desktop.history_item` | {time} {mode} {signal} dB | Select a retained decode. A dash means the decoder supplied no SNR. |

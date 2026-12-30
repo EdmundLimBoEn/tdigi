@@ -170,7 +170,7 @@ try:
     hidden_feed=settings_obs["dx-hidden-feed"]["observation"]
     assert not all_feed["panes"]["JS8Call"]["hidden"] and all_feed["panes"]["FT8"]["width"]>0
     assert all(hidden_feed["panes"][mode]["hidden"] for mode in ("JS8Call","Olivia","RTTY"))
-    assert hidden_feed["panes"]["FT8"]["height"]>all_feed["panes"]["FT8"]["height"]
+    assert hidden_feed["panes"]["FT8"]["width"] > 0 and not any(r["mode"] in ("JS8Call","Olivia","RTTY") for r in hidden_feed["rows"])
     assert settings_obs["dx-hidden-settings"]["observation"]["tab"]=="panes"
     assert settings_obs["dx-hidden-settings"]["observation"]["preferences"]["settings"]["decode"]["hidden_modes"]==["JS8Call","OLIVIA","RTTY"]
     reporting=settings_obs["reporting"]["observation"]["preferences"]["reporter"]
@@ -180,14 +180,18 @@ try:
     assert revoked["datagrams"]==len(datagrams), (revoked, len(datagrams))
     fixture_messages={"CQ K1ABC FN42","CQ K2ABC FN31","K1ABC W9XYZ -12","K2ABC W1XYZ -09"}
     default_rows=[r for r in settings_obs["default-colors"]["observation"]["rows"] if r.get("highlight")=="cq"]
-    assert default_rows and all(r["cells"]["db"]=="rgb(203, 213, 225)" and r["cells"]["dt"]=="rgb(110, 231, 183)" and r["cells"]["fr"]=="rgb(110, 231, 183)" for r in default_rows),default_rows
+    def default_tint(r):
+        if r["selected"]:
+            return r["background"] == "rgb(36, 58, 84)" and r["cells"]["message"] == "rgb(239, 240, 242)"
+        return r["cells"]["message"] == "rgb(205, 226, 255)" and r["cells"]["db"] == "rgb(190, 192, 197)"
+    assert default_rows and all(default_tint(r) for r in default_rows),default_rows
     for stage,rule in [("dxcc","new_dxcc"),("grid","new_grid")]:
         rows=[r for r in settings_obs[stage]["observation"]["rows"] if r.get("highlight")==rule and r["message"] in fixture_messages]
-        assert rows and all(r["cells"]["db"]=="rgb(203, 213, 225)" and r["cells"]["dt"]=="rgb(253, 186, 116)" for r in rows),rows
+        assert rows and all(default_tint(r) for r in rows),rows
     colors=settings_obs["colors-feed"]["observation"]
     assert colors["sameSession"] and not colors["preferences"]["reporter"]["enabled"]
     own=[r for r in colors["rows"] if r["message"] in ["CQ K1ABC FN42","K1ABC W9XYZ -12"]]
-    assert own and all(r.get("highlight")=="own_call" and r["background"]=="rgb(27, 31, 42)" and set(r["cells"].values())=={"rgb(253, 164, 175)"} for r in own),own
+    assert own and all(r.get("highlight")=="own_call" and r["background"]=="rgb(27, 31, 42)" and set(r["cells"].values())=={"rgb(140, 191, 255)"} for r in own),own
     stopped=settings_obs["stopped-colors"]["observation"]["rows"]
     assert {r["message"] for r in stopped} >= fixture_messages
     assert all(set(r["cells"].values())=={"rgb(134, 239, 172)"} for r in stopped if r.get("highlight")=="own_call")

@@ -1,14 +1,11 @@
 import { configuredSlices, freq, displayPlan } from "./modes.js";
-// Mockup 1's classic (blue–cyan–yellow) palette applied to actual FFT power.
-function classic(v) {
-  if (v < 0.22) { const t = v / 0.22; return [4 + t*8, 6 + t*18, 14 + t*50]; }
-  if (v < 0.45) { const t = (v - 0.22) / 0.23; return [8 + t*10, 24 + t*70, 64 + t*110]; }
-  if (v < 0.65) { const t = (v - 0.45) / 0.20; return [18 + t*20, 94 + t*90, 174 - t*40]; }
-  if (v < 0.82) { const t = (v - 0.65) / 0.17; return [38 + t*180, 184 + t*40, 134 - t*90]; }
-  const t = (v - 0.82) / 0.18;
-  return [218 + t*37, 224 + t*31, 44 + t*200];
-}
-export const palette = Array.from({length: 256}, (_, i) => Uint8ClampedArray.from(classic(i / 255)));
+const stops = [[4,6,9], [11,17,27], [26,56,89], [65,127,197], [154,206,255], [243,249,255]];
+export const palette = Array.from({length:256}, (_, level) => {
+  const position = level / 51;
+  const i = Math.min(Math.floor(position), 4);
+  return Uint8ClampedArray.from(stops[i], (channel, k) =>
+    channel + (stops[i + 1][k] - channel) * (position - i));
+});
 const el = id => document.getElementById(id);
 export function rfViewport(frame) {
   if (!frame) return null;
@@ -39,10 +36,19 @@ export const waterfallStep = dpr => Math.max(1, Math.round(Math.min(2, dpr || 1)
 export class Scope {
   constructor() {
     this.canvas = el("waterfall");
+    const key = el("power-key");
+    if (key) {
+      key.replaceChildren(...stops.map(rgb => {
+        const swatch = document.createElement("span");
+        swatch.style.backgroundColor = "rgb(" + rgb.join(",") + ")";
+        return swatch;
+      }));
+    }
     this.trace = el("trace");
     this.context = this.canvas.getContext("2d");
     this.traceContext = this.trace.getContext("2d");
     this.rows = 0;
+    this.rowTimes = [];
     this.lineHeight = 1;
     this.pendingFrames = [];
     new ResizeObserver(() => this.schedule()).observe(this.canvas);
@@ -54,6 +60,8 @@ export class Scope {
     if (this.sessionId !== state.sessionId || this.receiverId !== state.listen?.receiverId) {
       this.sessionId = state.sessionId;
       this.frame = null;
+      this.geometry = null;
+      this.preview = null;
       this.processedSequence = 0;
       this.pendingFrames = [];
       this.renderEpoch = null;
@@ -67,14 +75,21 @@ export class Scope {
     this.viewRevision = state.scopeView?.revision;
     const center = displayPlan(state)?.centerHz;
     this.superseded = ["idle", "failed"].includes(state.phase) && state.sessionRevision !== (state.planRevision ?? state.configRevision);
+    if (this.frame) this.keepGeometry(this.frame);
+    const viewAhead = this.frame && (this.viewRevision ?? 0) > (this.frame.viewRevision ?? 0);
     if (this.frame && (this.superseded || (center != null && center !== this.frame.centerHz)
-        || (this.rfEpoch ?? 0) > (this.frame.rfEpoch ?? this.frame.epoch ?? 0)
-        || (this.viewRevision ?? 0) > (this.frame.viewRevision ?? 0))) {
+        || (this.rfEpoch ?? 0) > (this.frame.rfEpoch ?? this.frame.epoch ?? 0))) {
       this.frame = null;
+      this.geometry = null;
       this.pendingFrames = [];
       this.renderEpoch = null;
       this.clear();
       this.schedule();
+    } else if (viewAhead) {
+      // The backend accepted a new viewport. Old-viewport rows still in flight are
+      // obsolete, but the painted history stays: it is reprojected when the first
+      // frame of the new viewport arrives, and the local preview already shows it.
+      this.pendingFrames = [];
     }
     if (this.superseded) {
       this.processedSequence = Math.max(this.processedSequence ?? 0, state.spectrumSequence);
@@ -132,8 +147,56 @@ export class Scope {
     this.context.clearRect(0, 0, this.canvas.width, this.canvas.height);
     this.traceContext.clearRect(0, 0, this.trace.width, this.trace.height);
     this.rows = 0;
+    this.rowTimes = [];
     this.drawn = null;
+    this.paintedView = null;
     delete this.canvas.dataset.frameId;
+  }
+  keepGeometry(frame) {
+    this.geometry = {centerHz: frame.centerHz, rateHz: frame.rateHz, sessionId: frame.sessionId,
+      receiverId: frame.receiverId, rfEpoch: frame.rfEpoch ?? frame.epoch};
+  }
+  /** Source geometry for zoom math, available even while a viewport change is in flight. */
+  sourceGeometry() {
+    return this.frame ?? this.geometry ?? null;
+  }
+  differs(a, b) {
+    return !a || !b || Math.abs(a.low - b.low) > 1e-6 || Math.abs(a.span - b.span) > 1e-6;
+  }
+  viewOf(frame) {
+    const v = rfViewport(frame);
+    return v ? {low: v.low, span: v.span} : null;
+  }
+  /**
+   * Show a locally computed viewport immediately (before the backend answers), so
+   * wheel and pinch zoom track the input instead of waiting for a round trip.
+   */
+  previewView(view) {
+    this.preview = view ? {low: view.centerHz - view.spanHz / 2, span: view.spanHz} : null;
+    this.schedule();
+  }
+  /** Frequency range the waterfall pixels and axis currently show. */
+  shownView() {
+    return this.preview ?? this.paintedView ?? this.viewOf(this.frame ?? this.plan);
+  }
+  /**
+   * Move already painted history from one frequency range to another so old rows,
+   * the axis and markers stay aligned. Zooming in stretches the overlapping part;
+   * zooming out leaves the newly revealed edges empty until new rows arrive.
+   */
+  reproject(from, to) {
+    if (!from || !to || !(from.span > 0) || !(to.span > 0) || !this.rows) return;
+    if (Math.abs(from.low - to.low) < 1e-6 && Math.abs(from.span - to.span) < 1e-6) return;
+    const {width, height} = this.canvas;
+    const copy = document.createElement("canvas");
+    copy.width = width; copy.height = height;
+    copy.getContext("2d").drawImage(this.canvas, 0, 0);
+    this.context.clearRect(0, 0, width, height);
+    const x0 = (from.low - to.low) / to.span * width;
+    const w = from.span / to.span * width;
+    this.context.imageSmoothingEnabled = true;
+    this.context.drawImage(copy, x0, 0, w, height);
+    this.row = null;
   }
   schedule() {
     if (document.visibilityState === "hidden") return;
@@ -166,22 +229,27 @@ export class Scope {
   renderScale() {
     const plan = this.plan;
     const width = el("bandmap").clientWidth;
-    const viewport = rfViewport(plan);
-    const key = JSON.stringify([viewport, this.sliceKey, width, this.frame?.viewRevision, this.frame?.rfEpoch ?? this.frame?.epoch]);
+    let viewport = rfViewport(plan);
+    const shown = this.preview;
+    if (viewport && shown) viewport = {...viewport, low: shown.low, high: shown.low + shown.span, span: shown.span};
+    const key = JSON.stringify([viewport, this.sliceKey, width, this.frame?.viewRevision, this.frame?.rfEpoch ?? this.frame?.epoch, !!shown]);
     if (this.axisKey === key) return;
     this.axisKey = key;
     el("axis").replaceChildren();
     const axis = el("axis");
+    if (el("span")) el("span").textContent = viewport ? Number((viewport.span / 1000).toFixed(2)) + " kHz" : "";
     if (viewport) {
       axis.dataset.lowHz = viewport.low;
       axis.dataset.highHz = viewport.high;
       axis.dataset.binHz = viewport.binHz;
       axis.dataset.viewRevision = this.frame?.viewRevision ?? 0;
       axis.dataset.rfEpoch = this.frame?.rfEpoch ?? this.frame?.epoch ?? 0;
-      const decimals = Math.max(3, Math.min(6, Math.ceil(Math.log10(1e6 / (viewport.span / 10)))));
+      const step = viewport.span / 10;
+      const decimals = Math.min(6, Math.max(3, Math.ceil(Math.log10(1e6 / step)) + 1));
       for (let i = 0; i <= 10; i++) {
         const tick = document.createElement("span");
         tick.textContent = ((viewport.low + i / 10 * viewport.span) / 1e6).toFixed(decimals);
+        tick.style.left = i * 10 + "%";
         el("axis").append(tick);
       }
       el("scope-info").textContent = `Relative dBFS / ${viewport.binHz.toFixed(1)} Hz bin · MHz`;
@@ -240,6 +308,22 @@ export class Scope {
       }
     }
   }
+  markSelection() {
+    const marker = el("signal");
+    if (!marker) return;
+    const r = this.selection;
+    const view = this.shownView();
+    marker.hidden = true;
+    if (!r || !view || !this.frame || r.sessionId !== this.sessionId ||
+        (r.rfContext && (r.rfContext.receiverId !== this.frame?.receiverId ||
+         r.rfContext.rfEpoch !== (this.frame.rfEpoch ?? this.frame.epoch)))) return;
+    const fraction = (r.dialHz + (r.toneHz ?? r.dfHz) - view.low) / view.span;
+    if (!(fraction >= 0 && fraction <= 1)) return;
+    marker.hidden = false;
+    marker.style.left = fraction * 100 + "%";
+    marker.classList.toggle("flip", fraction > .8);
+    marker.firstElementChild.textContent = r.dxInfo?.call ?? r.parsedMessage?.sender ?? r.call ?? r.mode;
+  }
   // The median of the quantized dBFS FFT bins is a robust noise-floor
   // estimator: a few signals cannot pull it up. Render a 40 dB span, starting
   // about 2 dB below the median, rather than mapping the whole -110..0 range.
@@ -260,9 +344,24 @@ export class Scope {
   }
   paintFrame(frame) {
     const mappingKey = this.mappingKey(frame);
+    const frameView = this.viewOf(frame);
+    // While a newer local preview is shown, rows from an older viewport would be
+    // painted at the wrong scale; drop them and keep the reprojected history.
+    if (this.preview && frame.bins.length && this.differs(this.preview, frameView)) {
+      this.drawn = frame.sequence;
+      return;
+    }
     if (this.renderEpoch !== mappingKey) {
-      this.clear();
+      const epoch = mappingKey.split(":")[0];
+      if (this.renderEpoch != null && this.renderEpoch.split(":")[0] === epoch && this.paintedView) {
+        this.reproject(this.paintedView, frameView);
+      } else {
+        this.clear();
+      }
       this.renderEpoch = mappingKey;
+      this.paintedView = frameView;
+    } else if (!this.paintedView) {
+      this.paintedView = frameView;
     }
     if (!frame.bins.length) return;
     const {width, height} = this.canvas;
@@ -284,8 +383,48 @@ export class Scope {
     this.drawn = frame.sequence;
     this.canvas.dataset.frameId = frame.sequence;
     this.rows = Math.min(this.rows + step, height);
+    // Count source frames, not paints. A slow client may skip frames.
+    const fullSpan = frameView.span === frame.rateHz;
+    const seconds = Math.max(2048, Math.floor(frame.rateHz / 8)) / frame.rateHz;
+    this.rowTimes.unshift(fullSpan && frame.produced != null ? frame.produced * seconds : null);
+    this.rowTimes.length = Math.min(this.rowTimes.length, Math.ceil(this.rows / step));
     this.totalDrawn++;
   }
+  renderRulers(range) {
+    const power = el("power-scale");
+    const elapsed = el("elapsed");
+    if (!power || !elapsed) return;
+    const tick = (label, percent) => {
+      const span = document.createElement("span");
+      span.textContent = label;
+      span.style.top = percent + "%";
+      return span;
+    };
+    const labels = [];
+    if (range) {
+      for (let i = 1; i <= 3; i++) {
+        const value = range.high - i * (range.high - range.low) / 4;
+        labels.push(tick(Math.round(value * 110 / 255 - 110), i * 25));
+      }
+    }
+    power.replaceChildren(...labels);
+    const ticks = [];
+    // A different FFT stride or a view change invalidates the time origin.
+    const latest = this.rowTimes[0];
+    let target = 10;
+    for (let i = 1; latest != null && i < this.rowTimes.length; i++) {
+      const stamp = this.rowTimes[i];
+      if (stamp == null) break;
+      const age = latest - stamp;
+      if (age < target) continue;
+      const top = i * this.lineHeight / this.canvas.height;
+      if (top > .96) break;
+      if (age < target + .5) ticks.push(tick("−" + target + " s", top * 100));
+      target = (Math.floor(age / 10) + 1) * 10;
+    }
+    elapsed.replaceChildren(...ticks);
+  }
+
   draw() {
     if (document.visibilityState === "hidden") return;
     this.drawCalls = (this.drawCalls ?? 0) + 1;
@@ -293,32 +432,49 @@ export class Scope {
     const resized = this.resize(this.canvas);
     this.resize(this.trace);
     if (resized) this.row = null;
-    this.renderScale();
-    this.onDraw?.();
-    this.trimPending();
     const frames = this.pendingFrames;
     this.pendingFrames = [];
     for (const frame of frames) this.paintFrame(frame);
+    if (this.preview && this.paintedView) {
+      this.reproject(this.paintedView, this.preview);
+      this.paintedView = this.preview;
+    } else if (!this.preview && this.paintedView && this.frame) {
+      // Preview ended (backend caught up or was reset): settle on the frame's range.
+      const target = this.viewOf(this.frame);
+      if ((this.frame.viewRevision ?? 0) >= (this.viewRevision ?? 0)) {
+        this.reproject(this.paintedView, target);
+        this.paintedView = target;
+      }
+    }
+    this.renderScale();
+    this.markSelection();
+    this.onDraw?.();
+    this.trimPending();
     const bins = this.frame?.bins;
     if (!bins?.length) {
+      this.renderRulers(null);
       el("scope-status").textContent = "Waiting for contiguous IQ";
       el("scale-floor").textContent = el("scale-ceiling").textContent = "— dBFS";
       return;
     }
     const range = this.range(bins);
+    this.renderRulers(range);
     const db = level => Math.round(level * 110 / 255 - 110) + " dBFS";
     el("scale-floor").textContent = db(range.low);
     el("scale-ceiling").textContent = db(range.high);
     const ctx = this.traceContext;
     ctx.clearRect(0, 0, this.trace.width, this.trace.height);
-    ctx.strokeStyle = "#2c3342";
+    ctx.strokeStyle = "#292b30";
     for (let i = 1; i < 4; i++) {
       ctx.beginPath();
       ctx.moveTo(0, i * this.trace.height / 4);
       ctx.lineTo(this.trace.width, i * this.trace.height / 4);
       ctx.stroke();
     }
-    const levels = this.levels(this.frame, this.trace.width);
+    const view = rfViewport(this.frame);
+    if (this.preview) Object.assign(view, this.preview);
+    const levels = Uint8Array.from({length:this.trace.width}, (_, x) =>
+      levelForPixel(this.frame.bins, view, x, this.trace.width));
     const tracePath = () => {
       ctx.beginPath();
       for (let x = 0; x < levels.length; x++) {
@@ -330,12 +486,9 @@ export class Scope {
     ctx.lineTo(levels.length - 1, this.trace.height);
     ctx.lineTo(0, this.trace.height);
     ctx.closePath();
-    const fill = ctx.createLinearGradient(0, 0, 0, this.trace.height);
-    fill.addColorStop(0, "rgba(110, 231, 183, 0.45)");
-    fill.addColorStop(1, "rgba(110, 231, 183, 0.02)");
-    ctx.fillStyle = fill;
+    ctx.fillStyle = "rgba(140,191,255,0.09)";
     ctx.fill();
-    ctx.strokeStyle = "rgba(167,243,208,0.85)";
+    ctx.strokeStyle = "#8cbfff";
     tracePath();
     ctx.stroke();
     el("scope-status").textContent = `${this.rows} drawn rows · ≤ 8 Hz`;
@@ -344,12 +497,12 @@ export class Scope {
     // Smoke-only: use a detached real canvas and the production painter,
     // without changing the live canvas, frame, or displayed history.
     const saved = { canvas: this.canvas, context: this.context, row: this.row,
-      rows: this.rows, drawn: this.drawn, totalDrawn: this.totalDrawn, renderEpoch: this.renderEpoch };
+      rowTimes: this.rowTimes, paintedView: this.paintedView, rows: this.rows, drawn: this.drawn, totalDrawn: this.totalDrawn, renderEpoch: this.renderEpoch };
     const canvas = document.createElement("canvas");
     canvas.width = saved.canvas.width;
     canvas.height = saved.canvas.height;
     Object.assign(this, { canvas, context: canvas.getContext("2d", { willReadFrequently: true }),
-      row: null, rows: 0, drawn: null, totalDrawn: 0, renderEpoch: this.mappingKey(this.frame) });
+      row: null, rowTimes: [], rows: 0, drawn: null, totalDrawn: 0, renderEpoch: this.mappingKey(this.frame) });
     try {
       const bins = new Array(this.frame.bins.length).fill(0);
       for (let i = 0; i < Math.ceil(saved.rows / this.lineHeight); i++) this.paintFrame({ ...this.frame, bins });

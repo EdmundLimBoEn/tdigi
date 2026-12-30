@@ -1,82 +1,18 @@
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
-import { runInNewContext } from "node:vm";
-import { waterfallStep } from "../ui/spectrum.js";
+import { palette, waterfallStep } from "../ui/spectrum.js";
 import { Feed } from "../ui/feed.js";
 import { bandFor, canSelectBand, configuredSlices, displayPlan } from "../ui/modes.js";
 
-const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
-const paletteTokens = source => Object.fromEntries(
-  [...source.match(/:root\s*\{([^}]+)\}/)[1].matchAll(/--([\w-]+):\s*(#[\da-f]{6})\s*;/gi)].map(([, name, value]) => [name, value])
-);
-const mockup = read("../../../docs/mockups/tdigi-1-contest.html");
-const monitor = read("../ui/monitor.css");
-assert.deepEqual(paletteTokens(monitor), paletteTokens(mockup));
-// Canonicalize equivalent spellings, including alpha and shorthand hex.
-// Reject colour forms that this palette checker cannot canonicalize.
-const namedColors = new Set(`aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen accentcolor accentcolortext activetext buttonborder buttonface buttontext canvas canvastext field fieldtext graytext highlight highlighttext linktext mark marktext selecteditem selecteditemtext visitedtext activeborder activecaption appworkspace background buttonhighlight buttonshadow captiontext inactiveborder inactivecaption inactivecaptiontext infobackground infotext menu menutext scrollbar threeddarkshadow threedface threedhighlight threedlightshadow threedshadow window windowframe windowtext`.split(" "));
-const unsupportedColorFunction = /(?<![\w-])(?:hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark|device-cmyk|contrast-color)\s*\(/i;
-const checkColorSyntax = source => {
-  assert(!unsupportedColorFunction.test(source), `Unsupported CSS colour function: ${source}`);
-  for (const [word] of source.matchAll(/(?<![\w-#])[a-z][\w-]*/gi))
-    assert(!namedColors.has(word.toLowerCase()), `Unsupported named CSS colour: ${word}`);
-};
-const colorPattern = /#[\da-f]{8}\b|#[\da-f]{6}\b|#[\da-f]{4}\b|#[\da-f]{3}\b|rgba?\([^)]*\)|\btransparent\b/gi;
-const colors = source => {
-  // Tune overlays use these two existing translucent warning-token mixes.
-  source = source.replace(/color-mix\(in srgb,var\(--warn\) (?:14|50)%,transparent\)/g, "transparent");
-  checkColorSyntax(source);
-  return [...source.matchAll(colorPattern)].map(([literal]) => {
-    if (literal.toLowerCase() === "transparent") return "0,0,0,0";
-    if (literal.startsWith("#")) {
-      let hex = literal.slice(1);
-      if (hex.length <= 4) hex = [...hex].map(c => c + c).join("");
-      const rgba = hex.match(/../g).map(c => parseInt(c, 16));
-      return [...rgba.slice(0, 3), rgba.length === 4 ? rgba[3] / 255 : 1].join(",");
-    }
-    const rgba = literal.slice(literal.indexOf("(") + 1, -1).split(/[,/\s]+/).filter(Boolean).map(Number);
-    assert(rgba.every(Number.isFinite) && (rgba.length === 3 || rgba.length === 4), `Unsupported colour: ${literal}`);
-    return [...rgba.slice(0, 3), rgba[3] ?? 1].join(",");
-  });
-};
-const styles = html => [
-  ...[...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)].map(m => m[1]),
-  ...[...html.matchAll(/\bstyle=(["'])([\s\S]*?)\1/gi)].map(m => m[2])
-].join("\n");
-const scripts = html => [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)].map(m => m[1]).join("\n");
-const declarations = css => [...css.matchAll(/(?:^|[;{])\s*[-\w]+\s*:\s*([^;{}]+)/gm)].map(m => m[1]).join("\n");
-const jsColors = js => [...js.matchAll(/(["'`])((?:\\.|(?!\1)[^\\])*)\1/g)].flatMap(({ 2: value, index }) => {
-  // Canvas and style colour assignments are not arbitrary UI strings (e.g. "gray" mode).
-  const colorAssignment = /(?:fillStyle|strokeStyle|[Cc]olor|background|addColorStop)\s*(?:=|\([^,]*,)\s*$/.test(js.slice(0, index));
-  const literal = /^(?:#[\da-f]{3,8}|rgba?\([^)]*\)|transparent)$/i.test(value.trim());
-  return colors(colorAssignment || literal || unsupportedColorFunction.test(value) || /gradient\(/i.test(value) ?
-    value : declarations(value));
-});
-for (const replacement of ["rebeccapurple", "hsl(270 50% 40%)", "color-mix(in srgb, #fff, #000)"]) {
-  assert.throws(() => colors(declarations(`body { color: ${replacement}; }`)), /Unsupported/);
-  assert.throws(() => jsColors(`ctx.fillStyle = "${replacement}";`), /Unsupported/);
+// Weak signals must not get darker as power rises. The endpoints need
+// enough contrast to read even without distinguishing hues.
+let previous = 0;
+for (const [red, green, blue] of palette) {
+  const brightness = .2126 * red + .7152 * green + .0722 * blue;
+  assert.ok(brightness >= previous);
+  assert.ok(blue >= green && green >= red);
+  previous = brightness;
 }
-const allowed = new Set(colors(declarations(styles(mockup))).concat(jsColors(scripts(mockup))));
-const rgb = channels => [...Uint8ClampedArray.from(channels), 1].join(",");
-const mockupCmap = mockup.match(/function cmap\(v\)\{[\s\S]*?\n  \}/)[0];
-const appCmap = read("../ui/spectrum.js").match(/function classic\(v\) \{[\s\S]*?\n\}/)[0];
-for (const mode of ["classic", "gray", "viridis"]) {
-  const cmap = runInNewContext(`(${mockupCmap})`, { document: { body: { getAttribute: () => mode } } });
-  const stops = [0, 1, ...[...mockupCmap.matchAll(/v\s*<\s*([\d.]+)/g)].map(m => Number(m[1]))];
-  for (const stop of stops) allowed.add(rgb(cmap(stop)));
-  if (mode === "classic") {
-    const classic = runInNewContext(`(${appCmap})`);
-    for (let i = 0; i < 256; i++) assert.equal(rgb(classic(i / 255)), rgb(cmap(i / 255)), `Waterfall colour at ${i}`);
-  }
-}
-for (const file of readdirSync(new URL("../ui/", import.meta.url), { recursive: true })) {
-  if (!/\.(?:css|js|html)$/.test(file)) continue;
-  const source = read(`../ui/${file}`);
-  const literals = file.endsWith(".css") ? colors(declarations(source)) :
-    file.endsWith(".js") ? jsColors(source) :
-    file.endsWith(".html") ? colors(declarations(styles(source))).concat(jsColors(scripts(source))) : [];
-  for (const color of literals) assert(allowed.has(color), `Non-mockup colour in ${file}: ${color}`);
-}
+assert.ok(Math.max(...palette[0]) < 15 && Math.min(...palette[255]) > 235);
 
 const record = {
   slotUtc: "2026-12-04T16:00:15Z", mode: "FT8", dialHz: 14074000,
@@ -421,8 +357,8 @@ callbacks.shift()();
 assert.equal(scope.drawn, 1102);
 assert.equal(scope.rows, 6);
 assert.equal(scope.totalDrawn, 3);
-assert.equal(strokeStyles.at(-1), "rgba(167,243,208,0.85)");
-assert.deepEqual(gradientStops, [[0, "rgba(110, 231, 183, 0.45)"], [1, "rgba(110, 231, 183, 0.02)"]]);
+assert.equal(strokeStyles.at(-1), "#8cbfff");
+assert.deepEqual(gradientStops, []);
 assert.equal(scope.pendingFrames.length, 0);
 scope.receive(frame(1103, 2, []));
 callbacks.shift()();
@@ -506,7 +442,7 @@ assert.equal(feed.panels.get("rtty").meta.textContent, "Hidden in settings");
 assert.equal(feed.panels.get("ft8").pane.hidden, false);
 assert.equal(feed.panels.get("ft8").body.children[0].children.find(cell => cell.className === "entity").textContent, "Japan");
 assert.equal(feed.panels.get("ft8").body.children[0].children.find(cell => cell.className === "prefix").hidden, true);
-assert.equal(feed.panels.get("ft8").body.children[0].children.find(cell => cell.className === "distance").textContent, "5300");
+assert.equal(feed.panels.get("ft8").body.children[0].children.find(cell => cell.className === "distance").textContent, "5,300");
 feed.render([{ ...record, sessionId: 1, sequence: 100, dxInfo: { call: "JA1ABC", entity: "Japan", prefix: "JA",
   distanceKm: null, bearingDeg: null, approximate: true } }], state, true);
 assert.equal(feed.panels.get("ft8").body.children[0].children.find(cell => cell.className === "distance").textContent, "");

@@ -6,7 +6,7 @@ async function desktop(t, bands = [], receivePlan) {
     value: "", textContent: "", children: [], dataset: {}, style: { setProperty() {} }, classList: { toggle() {} },
     addEventListener() {}, setAttribute(key, value) { this[key] = value; },
     append(child) { this.children.push(child); }, replaceChildren() {},
-    querySelectorAll: () => [], getContext: () => ({ clearRect() {} })
+    getBoundingClientRect: () => ({top:0}), querySelector: node, querySelectorAll: () => [], getContext: () => ({ clearRect() {} })
   });
   const nodes = new Map();
   const el = id => {
