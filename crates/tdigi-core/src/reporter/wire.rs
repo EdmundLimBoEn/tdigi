@@ -1,6 +1,6 @@
 //! PSK Reporter profile from WS 3.2.0 Network/PSKReporterIPFIX.cpp:9-32,52-70,
 //! 73-153,167-218,234-289. See https://pskreporter.info/pskdev.html.
-use super::{Receiver, Spot, normalize_grid, valid_call};
+use super::{Receiver, Spot, ft_call, normalize_grid};
 
 pub(super) const BUDGET: usize = 952;
 const PEN: u32 = 30351;
@@ -70,7 +70,7 @@ fn sender_bytes(buf: &mut Vec<u8>, spot: &Spot) {
 }
 
 pub(super) fn valid_spot(spot: &Spot) -> bool {
-    valid_call(&spot.call)
+    ft_call(&spot.call)
         && spot.call == spot.call.trim().to_ascii_uppercase()
         && (spot.grid.is_empty()
             || normalize_grid(&spot.grid).as_deref() == Some(spot.grid.as_str()))

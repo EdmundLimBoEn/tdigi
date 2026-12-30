@@ -174,6 +174,7 @@ pub fn control_manifests() -> impl Iterator<Item = &'static Manifest> {
         &super::rigctld::MANIFEST,
         &super::flrig::MANIFEST,
         &super::ic705::MANIFEST,
+        &super::g90::MANIFEST,
     ]
     .into_iter()
 }

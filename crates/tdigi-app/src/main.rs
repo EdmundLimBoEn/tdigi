@@ -6,7 +6,8 @@ mod awards;
 mod controller;
 mod discovery;
 mod picker;
-mod qrz;
+#[cfg(any(test, target_os = "linux"))]
+mod pinch;
 mod qrz_state;
 #[cfg(all(test, unix))]
 #[path = "../../test-support/script.rs"]
@@ -26,6 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tdigi_core::qrz;
 use tdigi_core::wsjt_udp::broadcast as wsjtx_udp;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -226,6 +228,12 @@ fn tx_arm(
 }
 
 #[tauri::command]
+fn remember_calls(controller: State<'_, Controller>, message: String) {
+    let calls = controller.callsigns();
+    tauri::async_runtime::spawn_blocking(move || calls.remember_message(&message));
+}
+
+#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 fn tx_send(
     app: AppHandle,
@@ -246,7 +254,10 @@ fn tx_send(
             .and_then(|context| {
                 if matches!(
                     context.settings.transmit.ptt,
-                    Some(tdigi_core::settings::TransmitPtt::Ic705)
+                    Some(
+                        tdigi_core::settings::TransmitPtt::Ic705
+                            | tdigi_core::settings::TransmitPtt::XieguG90 { .. }
+                    )
                 ) && expected_dial_hz != Some(context.target.dial_hz)
                 {
                     return Err(tdigi_core::transmit::text::BAND_UNAVAILABLE.into());
@@ -444,6 +455,28 @@ fn list_serial_ports() -> Vec<String> {
 }
 
 #[tauri::command]
+async fn detect_de19(
+    inputs: Vec<(String, String)>,
+    outputs: Vec<(String, String)>,
+) -> Option<serde_json::Value> {
+    #[cfg(feature = "audio-output")]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            tdigi_core::radio::g90::de19::detect(&inputs, &outputs)
+                .map(|pair| serde_json::json!(pair))
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+    #[cfg(not(feature = "audio-output"))]
+    {
+        let _ = (inputs, outputs);
+        None
+    }
+}
+
+#[tauri::command]
 async fn list_audio_inputs() -> Result<Vec<(String, String)>, CommandError> {
     #[cfg(feature = "audio-output")]
     {
@@ -558,11 +591,45 @@ async fn revoke_reporting(
 }
 
 #[tauri::command]
-fn wsjtx_log_qso(
+async fn test_qrz_key(key: Option<String>) -> Result<String, String> {
+    let key = key.map(zeroize::Zeroizing::new);
+    tauri::async_runtime::spawn_blocking(move || qrz::test_key(key.as_ref().map(|k| k.as_str())))
+        .await
+        .map_err(|_| QRZ_UNAVAILABLE.to_owned())?
+}
+
+#[tauri::command]
+async fn retry_qrz_upload(id: i64) -> Result<(), &'static str> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let queue = qrz::Outbox::open().map_err(|_| QRZ_UNAVAILABLE)?;
+        let mut client = qrz::Client::new().map_err(qrz::message)?;
+        queue
+            .send(&mut client, Some(id))
+            .map(|_| ())
+            .map_err(|_| QRZ_UNAVAILABLE)
+    })
+    .await
+    .map_err(|_| QRZ_UNAVAILABLE)?
+}
+
+#[tauri::command]
+async fn qrz_history(call: String) -> Result<Vec<qrz::Upload>, &'static str> {
+    tauri::async_runtime::spawn_blocking(move || qrz::Outbox::open()?.list(Some(&call)))
+        .await
+        .map_err(|_| QRZ_UNAVAILABLE)?
+        .map_err(|_| QRZ_UNAVAILABLE)
+}
+
+#[tauri::command]
+async fn wsjtx_log_qso(
     controller: State<'_, Controller>,
     qso: tdigi_core::wsjt_udp::logged::LoggedQso,
+    manual: Option<bool>,
 ) -> Result<(), CommandError> {
-    controller.log_qso(qso)
+    let controller = controller.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || controller.log_qso(qso, manual.unwrap_or(false)))
+        .await
+        .map_err(|_| CommandError::new("Worker", QRZ_UNAVAILABLE, None))?
 }
 
 #[tauri::command]
@@ -1047,7 +1114,28 @@ fn close_after_receive(app: AppHandle, controller: Controller) {
     });
 }
 
+#[tauri::command]
+async fn recording(
+    controller: State<'_, Controller>,
+    enabled: Option<bool>,
+    raw: bool,
+) -> Result<Option<(u64, u64)>, String> {
+    let controller = controller.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        controller
+            .recording(enabled, raw)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn main() {
+    if let Ok(root) = tdigi_core::recording::default_root()
+        && let Err(e) = tdigi_core::recording::recover(&root)
+    {
+        eprintln!("Recording recovery failed: {e}");
+    }
     let args = Args::parse();
     if args.soapy_diagnostics {
         let (report, healthy) = picker::soapy_report();
@@ -1098,6 +1186,10 @@ fn main() {
         .setup(move |app| {
             #[cfg(feature = "audio-output")]
             install_tx_hotkey(app);
+            #[cfg(target_os = "linux")]
+            if let Some(window) = app.get_webview_window("main") {
+                pinch::install(&window);
+            }
             let award_path = if smoke_mode {
                 let smoke = app.state::<Smoke>();
                 smoke
@@ -1133,6 +1225,24 @@ fn main() {
                 let path = app.path().app_config_dir()?.join("config.yaml");
                 app.state::<Controller>().configure_startup(path);
             }
+            if !smoke_mode {
+                let controller = app.state::<Controller>().inner().clone();
+                std::thread::spawn(move || {
+                    let mut worker = None;
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+                        if !controller.qrz_enabled() {
+                            continue;
+                        }
+                        if worker.is_none() {
+                            worker = qrz::Outbox::open().ok().zip(qrz::Client::new().ok());
+                        }
+                        if let Some((queue, client)) = &mut worker {
+                            let _ = queue.send(client, None);
+                        }
+                    }
+                });
+            }
             publish(
                 app.handle().clone(),
                 app.state::<Controller>().inner().clone(),
@@ -1155,8 +1265,10 @@ fn main() {
             awards::import_adif,
             awards::import_country_files,
             get_state,
+            recording,
             tx_status,
             tx_stop,
+            remember_calls,
             tx_send,
             tx_arm,
             qrz_status,
@@ -1167,11 +1279,15 @@ fn main() {
             apply_settings,
             revoke_reporting,
             wsjtx_log_qso,
+            test_qrz_key,
+            qrz_history,
+            retry_qrz_upload,
             reload_settings,
             view_ready,
             radio_manifests,
             list_sources,
             list_serial_ports,
+            detect_de19,
             list_audio_inputs,
             select_source,
             tci_cat,

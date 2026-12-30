@@ -6,6 +6,7 @@ pub mod audio;
 #[cfg(feature = "audio-input")]
 pub mod audio_input;
 pub mod flrig;
+pub mod g90;
 pub mod ic705;
 pub mod ic7760;
 pub mod icom;

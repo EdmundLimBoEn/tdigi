@@ -536,3 +536,113 @@ receive_plan:"#,
     assert_eq!(restored.0 + restored.1[0].1, 3_578_000);
     assert_eq!(fs::read_to_string(profile).unwrap(), with_cw);
 }
+
+#[cfg(unix)]
+#[test]
+fn rtl_sdr_region_three_band_uses_15m_dials_and_session_visibility() {
+    if std::env::var_os("TDIGI_TEST_MODE_PLAN").is_none() {
+        return run_with_qualified_js8(
+            "rtl_sdr_region_three_band_uses_15m_dials_and_session_visibility",
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("receiver.yaml");
+    fs::write(
+        &path,
+        r#"version: 1
+swl: true
+station: {iaru_region: 3}
+source: {type: soapy, driver: rtlsdr, serial: fixture, rate: 2048000, freq_hz: 21030000, gain: auto}
+receive_plan: {kind: band, meters: 15}
+working_frequencies: []
+"#,
+    )
+    .unwrap();
+    let plan = load_config(&path).unwrap();
+    assert_eq!(
+        plan.slices
+            .iter()
+            .map(|s| (s.mode, s.offset_hz))
+            .collect::<Vec<_>>(),
+        [
+            (Mode::Ft8, 44_000),
+            (Mode::Ft4, 110_000),
+            (Mode::Cw, 29_300),
+            (Mode::Js8, 48_000),
+            (Mode::Rtty, 55_000),
+            (Mode::Psk31, 40_000),
+            (Mode::Olivia, 42_000)
+        ]
+    );
+    let mut settings = tdigi_core::settings::Settings::load(&path, false).unwrap();
+    settings.decode.hidden_modes = vec![Mode::Js8, Mode::Olivia];
+    settings
+        .working_frequencies
+        .push(tdigi_core::settings::WorkingFrequency {
+            region: 3,
+            meters: 15,
+            mode: Mode::Rtty,
+            enabled: true,
+            dial_hz: 21_086_500,
+        });
+    let band = tdigi_core::bands::preset(15).unwrap();
+    let plan = settings
+        .runtime_on_band(band, &tdigi_core::Cancel::new(), |mode| {
+            (mode == Mode::Psk31).then_some(false)
+        })
+        .unwrap();
+    assert_eq!(
+        plan.slices
+            .iter()
+            .map(|s| (s.mode, s.offset_hz))
+            .collect::<Vec<_>>(),
+        [
+            (Mode::Ft8, 44_000),
+            (Mode::Ft4, 110_000),
+            (Mode::Cw, 29_300),
+            (Mode::Rtty, 56_500)
+        ]
+    );
+    settings.working_frequencies[0].enabled = false;
+    assert!(
+        !settings
+            .runtime()
+            .unwrap()
+            .slices
+            .iter()
+            .any(|s| s.mode == Mode::Rtty)
+    );
+}
+
+#[test]
+fn band_missing_js8_helpers_preserves_the_override_and_other_decoders() {
+    let dir = tempfile::tempdir().unwrap();
+    if std::env::var_os("TDIGI_TEST_MODE_PLAN").is_none() {
+        return run_with_js8(
+            "band_missing_js8_helpers_preserves_the_override_and_other_decoders",
+            &dir.path().join("absent"),
+        );
+    }
+    let path = dir.path().join("receiver.yaml");
+    let yaml = r#"version: 1
+swl: true
+source: {type: rtl_tcp, endpoint: "127.0.0.1:1", receiver_profile: tuner, rate: 2048000, freq_hz: 21030000}
+receive_plan: {kind: band, meters: 15}
+working_frequencies: [{region: 3, meters: 15, mode: JS8Call, dial_hz: 21079000, enabled: true}]
+"#;
+    fs::write(&path, yaml).unwrap();
+    let plan = load_config(&path).unwrap();
+    assert!(
+        matches!(plan.inactive_slices.as_slice(), [(s, tdigi_core::config::InactiveReason::MissingJs8Helpers)] if s.mode == Mode::Js8 && s.offset_hz == 49_000)
+    );
+    assert!(plan.slices.iter().any(|s| s.mode == Mode::Rtty));
+    assert!(!plan.slices.iter().any(|s| s.mode == Mode::Js8));
+    fs::write(
+        &path,
+        format!("{yaml}decode: {{hidden_modes: [JS8Call]}}\n"),
+    )
+    .unwrap();
+    let err = load_config_with_mode_overrides(&path, |mode| (mode == Mode::Js8).then_some(true))
+        .unwrap_err();
+    assert!(err.to_string().contains("JS8Call needs"));
+}

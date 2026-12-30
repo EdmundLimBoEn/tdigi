@@ -74,6 +74,10 @@ def prepare(archive, dest):
 
 
 def apply_transform(data, rule):
+    if isinstance(rule, list):
+        for change in rule:
+            data = apply_transform(data, change)
+        return data
     if "replace" in rule:
         needle = rule["replace"].encode("ascii")
         if data.count(needle) != 1:

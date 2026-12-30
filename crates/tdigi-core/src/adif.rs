@@ -10,6 +10,7 @@ pub struct AdifRecord {
     pub qso: Qso,
     pub qrz_log_id: Option<u64>,
     pub swl: bool,
+    pub(crate) range: std::ops::Range<usize>,
 }
 
 impl AdifRecord {
@@ -70,6 +71,10 @@ impl HeaderState {
 
 /// Read an ADI file using the same byte limit as in-memory imports.
 pub fn parse_file(path: &std::path::Path, countries: &CountryFile) -> crate::Result<Vec<Qso>> {
+    parse(&read_file(path)?, countries)
+}
+
+pub fn read_file(path: &std::path::Path) -> crate::Result<String> {
     use std::io::Read;
 
     const INVALID_FILE: &str = "Expected a regular file up to 64 MiB.";
@@ -83,7 +88,7 @@ pub fn parse_file(path: &std::path::Path, countries: &CountryFile) -> crate::Res
     // Read one extra byte so parse can reject a log that grew after the check.
     let mut input = String::new();
     file.take(MAX_BYTES as u64 + 1).read_to_string(&mut input)?;
-    parse(&input, countries)
+    Ok(input)
 }
 
 /// Parse a complete ADI file before making any changes to the award store.
@@ -101,6 +106,7 @@ pub fn parse_records(input: &str, countries: &CountryFile) -> crate::Result<Vec<
         return Err("ADIF file too large".into());
     }
     let mut remaining = input;
+    let mut record_start = 0;
     let mut fields = HashMap::new();
     let mut records = Vec::new();
     let mut header = HeaderState::default();
@@ -111,6 +117,7 @@ pub fn parse_records(input: &str, countries: &CountryFile) -> crate::Result<Vec<
         remaining = &remaining[end + 1..];
         if tag.eq_ignore_ascii_case("EOH") {
             header.end_header()?;
+            record_start = input.len() - remaining.len();
             fields.clear();
             continue;
         }
@@ -124,7 +131,9 @@ pub fn parse_records(input: &str, countries: &CountryFile) -> crate::Result<Vec<
                 // must still abort a full QRZ replacement or local import.
                 qso.normalize()?;
             }
+            let end = input.len() - remaining.len();
             records.push(AdifRecord {
+                range: record_start..end,
                 qso,
                 swl,
                 qrz_log_id: fields
@@ -133,6 +142,7 @@ pub fn parse_records(input: &str, countries: &CountryFile) -> crate::Result<Vec<
                     .map(|s| s.parse())
                     .transpose()?,
             });
+            record_start = end;
             fields.clear();
             continue;
         }

@@ -133,7 +133,7 @@ flowchart LR
 
 **Timing.** FT8-family decoders work on UTC time slots. JS8Call's guide warns that a clock more than 2 seconds off UTC can stop messages decoding. The app shows clock offset (NTP check) and the pipeline latency, and records it as a known DT bias.
 
-**Trust boundaries.** (1) Decoders are untrusted for TX: they can only reach the radio through the gateway. (2) The remote client is untrusted: read-only API unless TX is explicitly enabled locally. (3) Credentials never leave the core process or the OS keychain.
+**Trust boundaries.** (1) Decoders are untrusted for TX: they can only reach the radio through the gateway. (2) The remote client is untrusted: read-only API unless TX is explicitly enabled locally. (3) Credential storage follows section 9.7.
 
 ## 5. Components and stack
 
@@ -300,7 +300,7 @@ Each service needs the QTH carried differently, so the rule outputs a bundle:
 ### 9.4 QRZ Logbook API
 - `POST https://logbook.qrz.com/api`, form fields `KEY`, `ACTION` (`INSERT`, `STATUS`, `DELETE`, ...), `ADIF`, `OPTION=REPLACE`. Response `RESULT=OK|FAIL|AUTH|REPLACE`, `LOGID`, `COUNT`, `REASON` ([QRZ docs](https://docs.qrz.com/development/logbook-api/)).
 - **The INSERT and STATUS docs say "subscription required"** (Decision 4: Edmund's account status). Without it, TDIGI falls back to exporting ADIF for manual import.
-- The access key gives full read/write to the logbook ("treat it like a password"): keychain only.
+- The access key gives full read/write access to the logbook. See section 9.7 for storage.
 
 ### 9.5 eQSL
 - `POST https://www.eQSL.cc/qslcard/ImportADIF.cfm` (HTTPS, because the password is sent in the clear otherwise), fields `Filename`, `ADIFData`, `EQSL_USER`, `EQSL_PSWD`. Success: `Result: x out of y records added`. Several fatal error strings are documented (spec revised 1 Mar 2026; [ImportADIF.txt](https://www.eqsl.cc/QSLCard/ImportADIF.txt)).
@@ -314,7 +314,7 @@ Each service needs the QTH carried differently, so the rule outputs a bundle:
 - WSJT-X contest message formats (Field Day, Roundup and others) stay inside WSJT-X; TDIGI reads the resulting logged QSOs.
 
 ### 9.7 Credentials
-Passwords and keys live in the OS keychain. They are never printed to logs, config files, or chat. Setup uses a masked field in the Settings UI.
+Passwords and keys live in the OS keychain. If the credential store is unavailable on Linux or macOS, the QRZ Logbook key can fall back to a separate mode-0600 file in the application config directory. Keys never appear in logs, YAML profiles, or chat. Setup uses a masked field in the Settings UI.
 
 ## 10. Transmit and safety
 
@@ -386,12 +386,12 @@ slices:
 waterfall: { mode: shared, zoom_hz: [28070000, 28130000] }   # shared | per_mode | wide_zoom
 ui: { layout: monitor, theme: dark }
 web: { enabled: false, bind: "127.0.0.1", port: 8443, read_only: true, tx_lock: true }
+reporting: { qrz_upload: false }
 logging:
   adif_path: "~/TDIGI/log.adi"
   qth_default: { state: OR, grid: CN85, tqsl_location: "K0EDL OR CN85" }
   qth_rules: [ { name: "HHH net (NY)", match: { freq_khz: [7188, 7192], tag: HHH }, qth: { state: NY, grid: FN30, tqsl_location: "K0EDL NY FN30" } } ]
   lotw: { enabled: false, tqsl_path: auto }
-  qrz:  { enabled: false, auto_upload: false }     # key in keychain
   eqsl: { enabled: false, swl_reports: false }     # password in keychain
   contest: { id: "", n1mm_udp: "127.0.0.1:12060", dupe_check: true }
 tx: { compiled: false, profile: none, arm_idle_min: 15, tune_max_s: 10, id_reminder_min: 8, bandplan: warn, remote_tx: false }
