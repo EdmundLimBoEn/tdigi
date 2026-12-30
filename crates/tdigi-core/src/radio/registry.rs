@@ -9,6 +9,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 const INVALID_DRIVER: &str = "Invalid driver settings. Check the receiver configuration.";
 
+pub mod ic7760_iq;
 mod loopback;
 pub mod openhpsdr;
 mod tci;
@@ -133,6 +134,7 @@ const DRIVERS: &[Driver] = &[
         open: open_web_sdr,
         validate: None,
     },
+    ic7760_iq::DRIVER,
     loopback::DRIVER,
     openhpsdr::DRIVER,
     usb_audio::DRIVER,

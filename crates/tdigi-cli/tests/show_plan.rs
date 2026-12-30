@@ -528,3 +528,22 @@ fn g90_rejects_partial_overrides_stereo_and_wrong_baud_before_opening_devices() 
         assert!(message.contains(error), "{message}");
     }
 }
+
+#[test]
+fn ic7760_iq_plan_follows_main_without_opening_usb() {
+    assert_plan(
+        preview("live").args(["--source", "ic7760-iq", "--offset=-2500"]),
+        "rate=1920000 Hz center=ic7760-main\n  \"ft8\" FT8 offset=-2500 Hz dial=unknown depth=normal\n",
+    );
+    for option in [
+        "--center=14074000",
+        "--rate=48000",
+        "--device=default",
+        "--gain=auto",
+    ] {
+        assert!(
+            rejected(preview("live").args(["--source", "ic7760-iq", option]))
+                .contains("follows Main")
+        );
+    }
+}

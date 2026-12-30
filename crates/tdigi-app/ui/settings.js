@@ -335,10 +335,10 @@ export class ReceiverSettings {
     el("selected-label").textContent = plan.label;
     this.loadTuning(state);
     const isFile = plan.source === "file";
-    const radioAudio = plan.source === "ic7760";
-    el("center-input").readOnly = isFile || radioAudio || plan.source === "webSdr";
-    el("rate-input").readOnly = isFile || radioAudio || plan.source === "webSdr";
-    el("gain-fields").hidden = isFile || radioAudio;
+    const radioControlled = ["ic7760", "ic7760-iq"].includes(plan.source);
+    el("center-input").readOnly = isFile || radioControlled || plan.source === "webSdr";
+    el("rate-input").readOnly = isFile || radioControlled || plan.source === "webSdr";
+    el("gain-fields").hidden = isFile || radioControlled;
     const caps = state.capabilities;
     const hints = [];
     const rates = el("supported-rates");
@@ -372,18 +372,20 @@ export class ReceiverSettings {
   }
 
   loadTuning({ phase, requested, sessionRequested }) {
-    const plan = requested.source === "webSdr" && phase === "running" && sessionRequested?.source === "webSdr"
+    const plan = ["webSdr", "ic7760-iq"].includes(requested.source) && phase === "running" && sessionRequested?.source === requested.source
       ? sessionRequested : requested;
+    const waiting = plan.source === "ic7760-iq" && phase !== "running";
+    el("center-input").placeholder = waiting ? "Main VFO" : "";
     if (number("rate-input") !== plan.rateHz) setValue("rate-input", plan.rateHz);
     if (number("center-input") !== plan.centerHz || number("offset-input") !== plan.offsetHz) {
-      setValue("center-input", plan.centerHz);
+      setValue("center-input", waiting ? null : plan.centerHz);
       setValue("offset-input", plan.offsetHz);
       this.updateDial();
     }
   }
 
   updateDial() {
-    const hz = number("center-input") + number("offset-input");
+    const hz = el("center-input").value === "" ? NaN : number("center-input") + number("offset-input");
     el("draft-dial").value = Number.isSafeInteger(hz) && hz > 0 ? (hz / 1e6).toFixed(6) + " MHz" : "—";
   }
 
@@ -478,8 +480,8 @@ export class ReceiverSettings {
     el("select-source").disabled = blocked || !kind || !this.deviceReady(kind)
       || (kind === "webSdr" && !this.webSdrConfirmed());
     const webSdr = state?.requested?.source === "webSdr";
-    if (webSdr && el("drawer").open && this.revision === state.configRevision) this.loadTuning(state);
-    const driver = ["driver", "openhpsdr", "usbAudio", "usbIq"].includes(state?.requested?.source);
+    if ((webSdr || (receiving && state?.requested?.source === "ic7760-iq")) && el("drawer").open && this.revision === state.configRevision) this.loadTuning(state);
+    const driver = ["driver", "openhpsdr", "usbAudio", "usbIq", "ic7760-iq"].includes(state?.requested?.source);
     const zeroOffsetOnly = state?.requested?.zeroOffsetOnly === true;
     el("gain-fields").hidden = state?.requested?.source === "file" || webSdr || driver || zeroOffsetOnly;
     el("offset-input").disabled = this.busy || webSdr || zeroOffsetOnly;
@@ -640,6 +642,8 @@ export class ReceiverSettings {
           if (cat) settings[cat] = el("usb-cat").value.trim();
         }
         selection = { type, rateHz: number("usb-rate"), centerHz: number("usb-center"), settings };
+      } else if (type === "ic7760-iq") {
+        selection = { type };
       } else if (type === "ic7760") {
         selection = { type, port: el("ic7760-port").value.trim(), virtualPort: el("ic7760-virtual-port").value,
           baud: number("ic7760-baud"), address: parseInt(el("ic7760-address").value, 16), pttMethod: el("ic7760-keying").value,
@@ -663,11 +667,11 @@ export class ReceiverSettings {
     const applied = await this.perform(async () => {
       const { requested } = this.getState();
       const mode = el("gain-mode").value;
-      const gain = ["file", "webSdr", "driver", "openhpsdr", "ic7760", "usbAudio", "usbIq"].includes(requested.source) ? null
+      const gain = ["file", "webSdr", "driver", "openhpsdr", "ic7760", "usbAudio", "usbIq", "ic7760-iq"].includes(requested.source) ? null
         : mode === "manual" ? { manualDb: number("gain-input") } : mode;
       const receiver = requested.source === "webSdr"
         ? { rateHz: requested.rateHz, centerHz: requested.centerHz, offsetHz: requested.offsetHz, gain }
-        : { rateHz: number("rate-input"), centerHz: number("center-input"), offsetHz: number("offset-input"), gain };
+        : { rateHz: number("rate-input"), centerHz: requested.source === "ic7760-iq" ? requested.centerHz : number("center-input"), offsetHz: number("offset-input"), gain };
       const fallback = el("fallback").value.trim() || null;
       const state = await this.invoke("set_receiver", { receiver, fallback, expectedRevision: this.revision });
       this.render(state);

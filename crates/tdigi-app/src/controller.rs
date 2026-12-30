@@ -968,7 +968,7 @@ fn select_runtime(settings: &Settings, plan: Applied) -> Result<(Applied, Settin
     candidate.imported_config = None;
     let dial = plan.requested().dial_hz;
     if plan.config.source.is_live()
-        && !matches!(&plan.config.source, tdigi_core::config::Source::Driver { driver, .. } if matches!(driver.as_str(), "usbAudio" | "smartsdr" | "tci"))
+        && !matches!(&plan.config.source, tdigi_core::config::Source::Driver { driver, .. } if matches!(driver.as_str(), "usbAudio" | "smartsdr" | "tci" | "ic7760-iq"))
         && let Some(meters) = selected_band(&candidate, dial)
     {
         candidate
@@ -1065,6 +1065,9 @@ impl Controller {
             .and_then(|_| inner.primary_capture.current())
             .ok_or_else(unavailable)?;
         let effective = state.effective.as_ref().ok_or_else(unavailable)?;
+        if effective.source == "ic7760-iq" {
+            return Err(unavailable());
+        }
         let request = state.session_requested.as_ref().ok_or_else(unavailable)?;
         let dial = effective.dial_hz;
         use tdigi_core::settings::TransmitPtt;

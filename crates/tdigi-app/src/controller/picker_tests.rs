@@ -3138,3 +3138,17 @@ decode: {{hidden_modes: [FT8, FT4, CW, JS8Call, OLIVIA, PSK31]}}
     }
     controller.stop(start.session_id);
 }
+
+#[test]
+fn ic7760_iq_picker_selects_a_fixed_rate_without_opening_cat() {
+    let selection = serde_json::from_str(r#"{"type":"ic7760-iq"}"#).unwrap();
+    let controller = Controller::default();
+    let state = controller.select_source(0, selection).unwrap();
+    let requested = state.requested.unwrap();
+    assert_eq!(requested.source, "ic7760-iq");
+    assert_eq!(requested.rate_hz, 1_920_000);
+    assert!(requested.live);
+    assert!(!requested.zero_offset_only);
+    assert!(requested.gain.is_none());
+    assert!(controller.select_band(state.config_revision, 40).is_err());
+}

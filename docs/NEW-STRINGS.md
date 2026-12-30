@@ -13,6 +13,19 @@
 | CI-V errors | Invalid IC-7760 scope {mode, span, edges, edge number, switch} / Could not confirm IC-7760 scope restoration: {error} |
 | CLI | Stream IC-7760 display rows over controller USB CI-V until Ctrl-C. / Controller USB CI-V serial device (virtual port A by default). / Emit one JSON object per sweep, with 689 raw display levels (0–200). |
 
+## IC-7760 RF deck I/Q
+
+| Wording | Where it appears |
+| --- | --- |
+| Icom IC-7760 · Main I/Q (USB 3) | Source picker |
+| RF deck USB 3 · Receive only | Connection instructions |
+| Connect the rear USB 3 port and tune Main on the radio. The waterfall follows Main at 1.92 MS/s with about 1.66 MHz of usable bandwidth. | Source picker help |
+| IC-7760 Main I/Q | Receiver status |
+| Main VFO | RF center before connecting |
+| Tune Main on the IC-7760. Receive only. | Radio status |
+| Tune Main on the IC-7760 and select a slice offset. | Band preset error |
+| IC-7760 I/Q capture lost. Check USB and restart receive. | Capture error |
+
 ## Session recording
 
 | Wording | Where it appears |

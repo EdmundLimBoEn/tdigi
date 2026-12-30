@@ -289,11 +289,12 @@ function render(snapshot) {
   const effective = ["idle", "failed"].includes(state.phase) ? null : state.effective;
   const selectedPlan = sessionPlan(state);
   const plan = displayPlan(state);
-  text("dial", plan ? mhz(plan.dialHz) : "—");
+  const hasFrequency = plan && (plan.source !== "ic7760-iq" || state.phase === "running");
+  text("dial", hasFrequency ? mhz(plan.dialHz) : "—");
   const preferences = drawer.preferences.snapshot;
   const bandPlan = preferences?.settings.receive_plan;
   const showingSavedDial = !effective || effective.dialHz === requested?.dialHz;
-  const selectedBand = showingSavedDial && bandPlan?.kind === "band" && preferences.revision === state.configRevision &&
+  const selectedBand = !hasFrequency ? null : showingSavedDial && bandPlan?.kind === "band" && preferences.revision === state.configRevision &&
       (!state.sessionId || state.sessionRevision === (state.planRevision ?? state.configRevision) || state.phase === "idle")
     ? bands.find(band=>band.meters===bandPlan.meters) : bandFor(bands, plan?.dialHz);
   if (!state.retuning && !commandPending) inFlightBand = null;
@@ -309,13 +310,13 @@ function render(snapshot) {
   const txMode = radio?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode) && slice.offsetHz === 0)?.mode;
   el("openhpsdr-send").hidden = state.phase !== "running" || radio?.source !== "openhpsdr" || !txMode;
   if (txMode) text("openhpsdr-submit", "Send " + txMode + " once");
-  text("center", plan ? mhz(plan.centerHz) : "—");
+  text("center", hasFrequency ? mhz(plan.centerHz) : "—");
   text("rate", plan ? formatRate(plan.rateHz) : "—");
   const gain = formatGain(selectedPlan?.gain);
   text("gain", effective?.gainDb == null ? gain : (selectedPlan?.gain === "auto" ? "Auto · " : "") + effective.gainDb + " dB");
-  const sourceNames = { openhpsdr: "OpenHPSDR", usbIq: "Stereo IQ", usbAudio: "USB audio", file: "File replay", rtlTcp: "rtl_tcp", soapy: "SoapySDR", webSdr: "KiwiSDR / Web-888", ic7760: "Icom IC-7760" };
+  const sourceNames = { openhpsdr: "OpenHPSDR", usbIq: "Stereo IQ", usbAudio: "USB audio", file: "File replay", rtlTcp: "rtl_tcp", soapy: "SoapySDR", webSdr: "KiwiSDR / Web-888", ic7760: "Icom IC-7760", "ic7760-iq": "IC-7760 Main I/Q" };
   const sourceName = plan => plan?.source === "driver" ? plan.label : sourceNames[plan?.source];
-  const label = selectedPlan ? sourceName(selectedPlan) + (["driver", "openhpsdr"].includes(selectedPlan.source) ? "" : " · " + selectedPlan.label) : "Choose a source in Settings.";
+  const label = selectedPlan ? sourceName(selectedPlan) + (["driver", "openhpsdr", "ic7760-iq"].includes(selectedPlan.source) ? "" : " · " + selectedPlan.label) : "Choose a source in Settings.";
   const next = state.phase !== "idle" && state.sessionId && requested && state.sessionRevision !== (state.planRevision ?? state.configRevision)
     ? " · Next: " + sourceName(requested) + " · " + mhz(requested.dialHz) : "";
   const shortDevice = selectedPlan?.label.split(" — ")[0].split(" · RX")[0];
@@ -323,7 +324,7 @@ function render(snapshot) {
   el("source").title = label + next;
   const receiver = selectedPlan?.source === "soapy" ? shortDevice : plan && sourceName(plan);
   const status = [scope.radioScope ? "IC-7760 · USB audio" : receiver ?? "No source", plan ? formatRate(plan.rateHz) : "— S/s",
-    plan ? "Center " + mhz(plan.centerHz) : "Center —", el("gain").textContent];
+    hasFrequency ? "Center " + mhz(plan.centerHz) : "Center —", el("gain").textContent];
   if (state.decodingPaused && state.phase === "running") status.push("Requested settings");
   const failed = Object.entries(state.counters?.slotsFailedBySlice ?? {}).filter(([, count]) => count > 0);
   if (failed.length) status.unshift("Failed slots: " + formatSliceCounts(failed));
@@ -333,6 +334,8 @@ function render(snapshot) {
   el("tci-tx").hidden = !effective?.tciTransmit || state.phase !== "running";
   if (scope.radioScope) {
     text("config-label", "IC-7760 radio display · USB audio decoding · RX only");
+  } else if (plan?.source === "ic7760-iq") {
+    text("config-label", "Tune Main on the IC-7760. Receive only.");
   } else if (effective?.readback === "tci") {
     text("config-label", "Following TCI receiver");
   } else if (effective?.readback === "flrig") {

@@ -77,6 +77,7 @@ for (const tuningCapability of ["verified", "requestedOnly"]) {
 }
 assert.equal(canSelectBand({ phase: "running", requested: { source: "webSdr" }, kiwiSlices: { 0: {} } }), false);
 assert.equal(canSelectBand({ phase: "idle", requested: { source: "file" } }), false);
+assert.equal(canSelectBand({ phase: "idle", requested: { source: "ic7760-iq" } }), false);
 assert.equal(canSelectBand(null), false);
 feed.render([], { ...state, sessionRequested: { ...state.sessionRequested, slices: state.sessionRequested.slices.slice(0, 1) } });
 assert.equal(ft4.pane.dataset.slices, "");

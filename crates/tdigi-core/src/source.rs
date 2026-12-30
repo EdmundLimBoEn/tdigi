@@ -76,6 +76,12 @@ pub struct CaptureInvalidated {
 }
 
 impl CaptureInvalidated {
+    pub(crate) fn with_cause(reason: &'static str, cause: crate::Error) -> Self {
+        Self {
+            reason,
+            cause: Some(cause),
+        }
+    }
     pub fn new(reason: &'static str) -> Self {
         Self {
             reason,
