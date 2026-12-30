@@ -40,6 +40,7 @@ mod scope;
 mod slice_status;
 mod spectrum;
 mod spectrum_summary;
+mod spots;
 use spectrum_summary::SpectrumSummary;
 mod text_lines;
 mod waterfall;
@@ -83,6 +84,8 @@ enum Command {
         contact: PathBuf,
         logbook: PathBuf,
     },
+    /// Stream read-only DX cluster spots using the desktop station profile
+    Spots(spots::Spots),
     /// Report the native SoapySDR runtime, plugins and receivers.
     #[cfg(feature = "soapy")]
     #[command(long_flag = "soapy-diagnostics")]
@@ -1270,6 +1273,7 @@ fn run(cli: Cli, console: &Console) -> Result<()> {
                 Err("SoapySDR diagnostics failed".into())
             };
         }
+        Command::Spots(args) => return args.run(console),
         Command::Radio(command) => return radio::run(command),
         Command::TciCat(args) => return args.run(),
         Command::TciSend(args) => return args.run(),

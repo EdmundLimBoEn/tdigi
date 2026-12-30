@@ -305,7 +305,7 @@ pub fn write_field(out: &mut String, name: &str, value: &str) {
     }
 }
 
-pub(crate) fn is_standard_band(name: &str) -> bool {
+pub fn is_standard_band(name: &str) -> bool {
     BANDS
         .iter()
         .any(|(band, _, _)| name.eq_ignore_ascii_case(band))

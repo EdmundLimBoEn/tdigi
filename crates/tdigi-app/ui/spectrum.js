@@ -466,6 +466,7 @@ export class Scope {
     this.renderScale();
     this.markSelection();
     this.onDraw?.();
+    this.drawSpots?.();
     this.trimPending();
     const bins = this.frame?.bins;
     if (!bins?.length) {

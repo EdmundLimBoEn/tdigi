@@ -27,6 +27,8 @@ pub struct Settings {
     pub swl: bool,
     #[serde(default)]
     pub station: StationSettings,
+    #[serde(default)]
+    pub cluster: crate::cluster::ClusterSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -53,6 +55,7 @@ impl Default for Settings {
             version: VERSION,
             swl: true,
             station: StationSettings::default(),
+            cluster: Default::default(),
             source: None,
             imported_config: None,
             receive_plan: None,
@@ -870,6 +873,7 @@ impl Settings {
         let mut settings = Self::parse_cancellable(&config::read_file(path)?, cancel)?;
         settings.rebase_path(path)?;
         if !owned {
+            settings.cluster = Default::default();
             settings.reporting.psk_reporter.revoke();
             settings.reporting.wsjtx_udp.enabled = false;
             settings.reporting.qrz_upload = false;
@@ -1495,6 +1499,9 @@ impl Settings {
             return Err("My Call: invalid station text".into());
         }
         self.station.call = self.station.call.trim().to_ascii_uppercase();
+        if self.cluster.enabled {
+            self.cluster.login(&self.station.call)?;
+        }
         self.station.grid = canonical_grid(&self.station.grid)?;
         if !text_field(&self.station.antenna, 128) || !text_field(&self.station.tz, 128) {
             return Err("Station Details: invalid antenna or time zone text".into());
@@ -1598,7 +1605,9 @@ impl Settings {
 
 // strict_booleans restricts spelling, but a typed bool still coerces quoted
 // text. Request the actual scalar type so that a string cannot grant consent.
-fn strict_bool<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
+pub(crate) fn strict_bool<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<bool, D::Error> {
     struct Visitor;
     impl serde::de::Visitor<'_> for Visitor {
         type Value = bool;

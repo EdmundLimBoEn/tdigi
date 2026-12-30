@@ -55,6 +55,7 @@
     <div id="power-scale" aria-hidden="true"></div>
     <div id="elapsed" aria-hidden="true"></div>
     <div id="markers"></div>
+    <div id="spot-markers"></div>
     <span id="cursor" hidden></span>
     <div id="signal" hidden><span></span></div>
     <div id="listen-overlay" hidden>
@@ -83,6 +84,12 @@
 <nav class="log-tools" aria-label="Activity">
   <div id="mode-tabs"><button id="all-modes">All</button></div>
   <div class="spacer"></div>
+  <div id="spot-filters" hidden>
+    <select id="spot-band" aria-label="Spot band"><option value="">All bands</option></select>
+    <select id="spot-mode" aria-label="Spot mode"><option value="">All modes</option></select>
+    <label><input type="checkbox" id="spot-needed"> Needed only</label>
+    <button id="spot-settings">Cluster settings</button>
+  </div>
   <select id="filter" aria-label="Show"><option value="all">All messages</option><option value="cq">CQ only</option><option value="mine">My call</option></select>
   <button id="columns" title="Decode columns" aria-label="Decode columns"><svg viewBox="0 0 20 20"><path d="M2 6h9m4 0h3M2 14h3m4 0h9"/><circle cx="13" cy="6" r="2"/><circle cx="7" cy="14" r="2"/></svg></button>
   <button id="pane-menu" popovertarget="pane-options">Panes ▾</button>
@@ -94,6 +101,12 @@
 </nav>
 <main>
   <div id="panels" aria-label="Activity">
+    <div class="rows" id="spots" hidden>
+      <table class="decode-table" aria-label="DX cluster spots"><thead><tr>
+        <th>UTC</th><th>SGT</th><th>Freq (kHz)</th><th>DX call</th><th>Band</th><th>Mode</th><th>DXCC</th><th>Award</th><th>Spotter</th><th>Comment</th>
+      </tr></thead><tbody></tbody></table>
+      <p class="empty">Turn on the DX cluster in General settings to see spots.</p>
+    </div>
     <div class="rows" id="combined" tabindex="0">
       <table class="decode-table" aria-label="All messages"><thead><tr></tr></thead><tbody></tbody></table>
       <p class="empty">No decoded messages yet.</p>
@@ -105,6 +118,7 @@
   <div class="status-line">
     <span id="heartbeat" role="status" title="Waiting for backend" aria-label="Waiting for backend"></span>
     <span id="phase">idle</span><span class="stat"><b id="records">0</b> decodes</span><span class="call" id="station"></span><span id="receiver-status"></span>
+    <span id="cluster-status" role="status">DX cluster off</span>
     <details class="receiver-detail">
       <summary id="metrics-kind">IQ</summary>
       <div class="receiver-metrics">
@@ -337,6 +351,14 @@
       </div>
       <label for="iaru-region">IARU Region:</label>
       <select id="iaru-region"><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
+      <h3 id="cluster-title">DX cluster</h3>
+      <label><input type="checkbox" id="cluster-enabled"> Connect using My Call</label>
+      <p id="cluster-warning" role="status" hidden>Enter My Call above to see spots.</p>
+      <p>Read-only. Your call sign is sent to the node over unencrypted telnet.</p>
+      <label for="cluster-node">Node</label>
+      <select id="cluster-node"><option value="sarts">SARTS (Singapore)</option><option value="custom">Custom</option></select>
+      <label id="cluster-address" hidden>Host and port<input type="text" id="cluster-host" spellcheck="false" placeholder="localhost:7300"></label>
+      <label><input type="checkbox" id="cluster-backfill"> Load the last 30 spots on connect</label>
       <h3>Session recording</h3>
       <label><input id="record-iq" type="checkbox"> Include raw IQ in the next recording</label>
       <p>Allow about 16 MB/s at 2.048 Msps. Audio and decodes are always saved.</p>

@@ -26,6 +26,23 @@
 | Tune Main on the IC-7760 and select a slice offset. | Band preset error |
 | IC-7760 I/Q capture lost. Check USB and restart receive. | Capture error |
 
+## DX cluster
+
+| Where | English placeholder |
+| --- | --- |
+| General settings | DX cluster · Connect using My Call · Node · SARTS (Singapore) · Custom · Host and port · localhost:7300 · Load the last 30 spots on connect |
+| Disclosure | Read-only. Your call sign is sent to the node over unencrypted telnet. |
+| Validation | Enter My Call above to see spots. · Enter a valid My Call in General settings to use the DX cluster. · Enter the cluster host and port, for example localhost:7300. |
+| Activity | Spots · DX cluster spots · UTC · SGT · Freq (kHz) · DX call · Band · Mode · DXCC · Award · Spotter · Comment |
+| Filters | Spot band · All bands · Spot mode · All modes · Needed only · Cluster settings |
+| Empty states | Turn on the DX cluster in General settings to see spots. · Waiting for spots… · No spots match these filters. |
+| Awards and marker details | Needed · New band · New mode · Worked · Unknown · Unknown DXCC · via {spotter} · {call} +{count} |
+| Listen | Start receive to tune Listen. · Outside the current receive span. |
+| Status | DX cluster off · DX cluster connecting · DX cluster connected · DX cluster reconnecting · DX cluster unavailable |
+| Connection details | No cluster address found · Cluster login timed out · Cluster disconnected · DX cluster disconnected ({reason}). Retrying… |
+| CLI | Stream read-only DX cluster spots using the desktop station profile · Override the saved cluster (default SARTS, Singapore) · Override My Call for this connection · Write one JSON object per spot, including DXCC award status · Show only this ADIF band, e.g. 20m · Show only new entities, bands or modes |
+| CLI errors | Cannot locate desktop settings · Cannot locate desktop awards · Use an ADIF band such as 20m |
+
 ## Session recording
 
 | Wording | Where it appears |

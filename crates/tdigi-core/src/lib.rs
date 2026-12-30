@@ -3,6 +3,7 @@ pub mod awards;
 pub mod bands;
 pub mod callsigns;
 pub mod civ;
+pub mod cluster;
 pub mod config;
 pub mod cw;
 pub mod decoder;

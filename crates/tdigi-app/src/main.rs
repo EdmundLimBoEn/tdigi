@@ -9,6 +9,7 @@ mod picker;
 #[cfg(any(test, target_os = "linux"))]
 mod pinch;
 mod qrz_state;
+mod spots;
 #[cfg(all(test, unix))]
 #[path = "../../test-support/script.rs"]
 mod test_script;
@@ -1272,6 +1273,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             awards::lookup_awards,
+            awards::get_spots,
             awards::import_adif,
             awards::import_country_files,
             get_state,
