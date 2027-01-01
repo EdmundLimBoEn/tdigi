@@ -1157,6 +1157,9 @@ fn main() -> tdigi_core::Result<()> {
         io::stdout().lock().write_all(report.as_bytes())?;
         std::process::exit(i32::from(!healthy));
     }
+    // Tao expects GTK initialization to succeed when it creates the event loop.
+    #[cfg(target_os = "linux")]
+    gtk::init().map_err(|_| "Could not start GTK. Check that a graphical display is available.")?;
     if let Ok(root) = tdigi_core::recording::default_root()
         && let Err(e) = tdigi_core::recording::recover(&root)
     {

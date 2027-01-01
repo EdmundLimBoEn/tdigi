@@ -62,6 +62,7 @@
 | Recording metadata exceeds 8 MiB. / Invalid recording timestamp. / Invalid recording audio list. / Invalid recording audio file. | Interrupted session recovery |
 | Recording requires a UTF-8 WAV path. | CLI WAV recording error |
 | Use a loopback address with a nonzero port. | Desktop settings smoke command |
+| Could not start GTK. Check that a graphical display is available. | Linux desktop startup |
 
 ## Xiegu G90
 
