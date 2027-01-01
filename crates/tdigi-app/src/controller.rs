@@ -1039,6 +1039,74 @@ pub struct TransmitContext {
 
 impl Controller {
     #[cfg(feature = "audio-output")]
+    pub fn grind_signals(
+        &self,
+        target: TransmitTarget,
+    ) -> (
+        Vec<tdigi_core::grind::Slice>,
+        Vec<tdigi_core::grind::Signal>,
+    ) {
+        use tdigi_core::{
+            grind::{Signal, Slice},
+            session::SlicePhase,
+        };
+        let inner = self.0.lock().unwrap();
+        let state = &inner.state;
+        let receiver = if state.kiwi_slices.is_empty() {
+            "default"
+        } else {
+            "kiwi1"
+        };
+        let slices: Vec<_> = state
+            .slice_states
+            .values()
+            .filter(|s| {
+                s.phase == SlicePhase::Capturing
+                    && s.receiver_id == receiver
+                    && s.session_id == target.session_id
+                    && s.rf_epoch == target.rf_epoch
+                    && s.dial_hz == target.dial_hz as i64
+                    && s.mode == target.mode
+            })
+            .map(|s| Slice {
+                name: s.slice.clone(),
+                mode: s.mode,
+                dial_hz: target.dial_hz,
+            })
+            .collect();
+        let rows = state
+            .records
+            .iter()
+            .rev()
+            .filter_map(|r| {
+                let rf = r.rf_context.as_ref()?;
+                let slice = slices.iter().find(|s| s.name == r.slice)?;
+                if r.provenance != "live"
+                    || r.off_air == Some(true)
+                    || r.low_confidence != Some(false)
+                    || rf.receiver_id != receiver
+                    || rf.session_id != target.session_id
+                    || rf.rf_epoch != target.rf_epoch
+                    || rf.slice_id != r.slice
+                    || r.session_id != target.session_id
+                    || r.mode != target.mode.to_string()
+                    || r.dial_hz != target.dial_hz as i64
+                {
+                    return None;
+                }
+                Some(Signal {
+                    slice: slice.clone(),
+                    utc: time::OffsetDateTime::parse(&r.slot_utc, &Rfc3339).ok()?,
+                    hz: u32::try_from(r.df_hz).ok()?,
+                    snr: r.snr_db?,
+                    message: r.message.clone(),
+                })
+            })
+            .collect();
+        (slices, rows)
+    }
+
+    #[cfg(feature = "audio-output")]
     pub fn transmit_context(
         &self,
         revision: u64,
@@ -3556,6 +3624,56 @@ mod tests {
             .unwrap();
         session.arm(context, true, epoch).unwrap();
         session.status().request_epoch.parse().unwrap()
+    }
+
+    #[cfg(feature = "audio-output")]
+    #[test]
+    fn grind_accepts_only_reliable_current_primary_decodes() {
+        use tdigi_core::decoder::{Mode, Provenance};
+        let controller = transmit_receiver("ic7760");
+        during_capture(&controller, || {
+            let target = controller
+                .transmit_context(7, 41, Mode::Ft8)
+                .unwrap()
+                .target;
+            let mut decode = tdigi_core::decoder::parse_jt9(
+                "000000 -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0",
+                time::OffsetDateTime::UNIX_EPOCH,
+                "ft8",
+                14_074_000,
+            )
+            .unwrap()
+            .remove(0);
+            decode.provenance = Provenance::Live;
+            let mut inner = controller.0.lock().unwrap();
+            for i in 0..7 {
+                let mut row = decode.clone();
+                let mut rf = RfContext {
+                    receiver_id: "default".into(),
+                    session_id: 41,
+                    rf_epoch: target.rf_epoch,
+                    slice_id: "ft8".into(),
+                };
+                match i {
+                    0 => rf.receiver_id = "kiwi2".into(),
+                    1 => rf.rf_epoch += 1,
+                    2 => row.provenance = Provenance::Replay,
+                    3 => row.low_confidence = true,
+                    4 => row.off_air = Some(true),
+                    5 => row.dial_hz += 1,
+                    _ => (),
+                }
+                inner
+                    .state
+                    .record_received_at(ReceiveRecord::Digital(row), Some(rf), None, "");
+            }
+            drop(inner);
+            let (slices, rows) = controller.grind_signals(target);
+            assert_eq!(slices.len(), 1);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].message, "CQ K1ABC FN42");
+            assert_eq!(rows[0].hz, 1200);
+        });
     }
 
     #[cfg(feature = "audio-output")]

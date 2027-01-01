@@ -5,6 +5,7 @@ mod audio;
 mod awards;
 mod controller;
 mod discovery;
+mod grind;
 mod picker;
 #[cfg(any(test, target_os = "linux"))]
 mod pinch;
@@ -37,6 +38,8 @@ const QRZ_UNAVAILABLE: &str = "QRZ unavailable. Try again later.";
 #[derive(Parser)]
 #[command(version, about)]
 struct Args {
+    #[arg(long, hide = true)]
+    grind_panel: Option<String>,
     #[arg(long)]
     replay: Option<PathBuf>,
     /// Print which SoapySDR library, plugins and receivers this app can see, then exit.
@@ -1187,7 +1190,13 @@ fn main() {
         settings_dir: args.smoke_settings_dir,
         settings_source: args.smoke_settings_source.map(|addr| addr.to_string()),
     };
+    let grind = grind::Service::default();
+    if let Some(input) = args.grind_panel {
+        *grind.initial.lock().unwrap() =
+            Some(serde_json::from_str(&input).expect("Invalid Grind options"));
+    }
     let builder = tauri::Builder::default()
+        .manage(grind)
         .manage(controller)
         .manage(smoke)
         .manage(qrz_state::QrzService::default());
@@ -1263,6 +1272,7 @@ fn main() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                window.state::<grind::Service>().stop();
                 let app = window.app_handle().clone();
                 let controller = app.state::<Controller>().inner().clone();
                 let _ = with_tx_quiesced(&app, || {
@@ -1272,6 +1282,11 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            grind::grind_initial,
+            grind::grind_status,
+            grind::grind_start,
+            grind::grind_stop,
+            grind::grind_confirm,
             awards::lookup_awards,
             awards::get_spots,
             awards::import_adif,

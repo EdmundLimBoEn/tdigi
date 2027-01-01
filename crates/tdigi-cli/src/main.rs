@@ -30,6 +30,7 @@ use tdigi_core::{
 
 mod awards;
 mod band;
+mod grind;
 mod jsonl;
 mod listen_wav;
 mod lookup_awards;
@@ -67,6 +68,8 @@ enum Probe {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Experimental FT contact hunter and auto-reply. Off by default.
+    Grind(grind::Args),
     /// Stream IC-7760 display rows over controller USB CI-V until Ctrl-C.
     Scope(scope::Args),
     /// Inspect receiver hardware without transmitting
@@ -1227,6 +1230,7 @@ fn open_receiver(
 fn run(cli: Cli, console: &Console) -> Result<()> {
     let command = match cli.command {
         Command::Scope(args) => return args.run(),
+        Command::Grind(args) => return args.run(console),
         Command::Probe(Probe::Ic7760Iq) => {
             console.install_interrupt_handler()?;
             let cancel = console.session_cancel();

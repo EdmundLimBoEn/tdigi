@@ -6,6 +6,8 @@
 <title>TDIGI</title>
 <link rel="stylesheet" href="monitor.css">
 <script type="module" src="ipc.js"></script>
+<link rel="stylesheet" href="grind.css">
+<script type="module" src="grind.js"></script>
 </head>
 <body>
 <dialog id="ic705-message">
@@ -44,6 +46,7 @@
 <div class="bandbar">
   <div class="seg" id="bands" aria-label="Band"></div>
   <div class="spacer"></div>
+  <button type="button" id="grind-open" aria-haspopup="dialog" aria-controls="grind">Grind · Experimental</button>
   <span id="swl">SWL MODE — RX ONLY, TX DISABLED</span>
   <span id="tx-state" role="status">Not transmitting</span><span id="tx-watchdog">Watchdog off</span><button type="button" id="tx-arm">Arm TX</button><button type="button" id="tx-send" hidden>Send message</button><button type="button" id="tx-stop" aria-keyshortcuts="Control+Alt+Shift+T" title="Stop transmitting (Ctrl+Alt+Shift+T). Not available on Linux Wayland.">Stop TX</button>
 </div>
@@ -132,6 +135,42 @@
     <span id="sgt">SGT —</span><span id="utc">UTC —</span>
   </div>
 </footer>
+<dialog id="grind" aria-labelledby="grind-title">
+  <header>
+    <div><strong id="grind-title">Grind · Experimental</strong><div id="grind-state">Off</div></div>
+    <button id="grind-stop" disabled>STOP</button>
+    <button id="grind-close">Close</button>
+  </header>
+  <div id="grind-totals" role="status"></div>
+  <p id="grind-error" role="alert"></p>
+  <button id="grind-presence" hidden>I’m here · Continue for 3 minutes</button>
+  <button id="grind-arm" hidden></button>
+  <button id="grind-retry" hidden></button>
+  <form id="grind-form">
+    <fieldset id="grind-options">
+      <label>Station
+        <select name="source"><option value="sim">Simulator · No radio</option><option value="live">Live radio · Arm every message</option></select>
+      </label>
+      <p id="grind-info"></p>
+      <div class="fields">
+        <label>Activity<select name="activity"><option value="hunt">Hunt CQ + reply</option><option value="reply">Auto-reply only</option></select></label>
+        <label>Enabled slices<select name="modes"><option value="both">FT8 + FT4</option><option>FT8</option><option>FT4</option></select></label>
+        <label>QSO limit<input name="maxQsos" type="number" required min="0" value="5"></label>
+        <label>Time limit (seconds)<input name="seconds" type="number" required min="0" value="900"></label>
+      </div>
+      <details><summary>Retries and idle CQ</summary>
+        <div class="fields">
+          <label>Repeated replies<input name="repeats" type="number" required min="1" max="65535" value="3"></label>
+          <label>Slots without progress<input name="slots" type="number" required min="1" max="65535" value="6"></label>
+          <label>Cooldown (minutes)<input name="cooldownMinutes" type="number" required min="1" max="65535" value="10"></label>
+          <label>Call CQ when idle<select name="cq"><option value="off">Off</option><option value="auto">Quieter period</option><option value="even">Even</option><option value="odd">Odd</option></select></label>
+        </div>
+      </details>
+      <button id="grind-start">Start simulator</button>
+    </fieldset>
+  </form>
+  <pre id="grind-feed" aria-label="Grind activity"></pre>
+</dialog>
 <dialog id="log-contact">
   <form id="contact-form">
     <header><h2>Log completed QSO</h2><button type="button" id="contact-cancel">Cancel</button></header>
