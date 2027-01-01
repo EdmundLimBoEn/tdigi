@@ -161,7 +161,7 @@ Working English in `ui/digital.js`, `ui/index.html`, `ui/preferences.js`,
 | Confirmation | Confirm your licence covers {profile} at {dial} Hz. Arm the radio for this message? |
 | Simulation | Confirm licence coverage and arm one loopback message? No radio or speaker is used. |
 | Status | Reply opposite {UTC} · Armed for one message · Checking the waveform… · Checking and sending to loopback… Press Stop TX to cancel. · Saved {path} · {text} · Loopback complete · {text} |
-| Inhibits | Start the matching IC-705 or G90 receiver with CAT and check the dial. · Arm expired. Press Stop TX and try again. · Press Stop TX before changing outputs. |
+| Inhibits | Wait for a live JS8 decode from this station on this dial and speed. · Start the matching IC-705 or G90 receiver with CAT and check the dial. · Arm expired. Press Stop TX and try again. · Press Stop TX before changing outputs. |
 | Timing | Invalid continuous TX duty record. · Message exceeds the transmit limit or watchdog. · Continuous TX cooling down. Wait for the duty limit to reset. · Only JS8 replies take an observed slot. · Observed UTC is not a JS8 slot boundary. |
 | Audio | Use 1500 Hz audio and a continuous limit of 1 to 60 seconds. · Olivia encoder failed or exceeded 60 seconds. · Character unavailable in US ITA2. |
 | Verification | Decoded text did not match the message. · JS8 checksum failed. · JS8 message incomplete or ambiguous. · Unexpected JS8 encoder response. · Invalid JS8 tones or Costas array. |

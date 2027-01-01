@@ -95,7 +95,7 @@ pub(crate) fn supports_digital(mode: Mode, settings: &Settings) -> bool {
 
 pub enum Input<'a> {
     Standard(&'a str),
-    Digital(digital::Request),
+    Digital(digital::Request, Option<String>),
 }
 
 impl<'a> From<&'a str> for Input<'a> {
@@ -353,12 +353,22 @@ impl TxSession {
             Input::Standard(text) if target.mode.is_jt9() => {
                 Message::Standard(StandardMessage::parse(text).map_err(|_| text::INVALID_MESSAGE)?)
             }
-            Input::Digital(request)
+            Input::Digital(request, observed)
                 if supports_digital(target.mode, &settings)
                     && request.profile.mode() == target.mode
                     && u64::try_from(request.dial_hz) == Ok(target.dial_hz) =>
             {
                 request.validate(&settings)?;
+                // The UI's reviewed slot must still match the last live frame.
+                // Never take a caller-supplied timestamp as evidence of reception.
+                if (crate::digital::js8_partner(&request).is_some() && observed.is_none())
+                    || observed != request.reply_to_utc
+                {
+                    return Err(
+                        "Wait for a live JS8 decode from this station on this dial and speed."
+                            .into(),
+                    );
+                }
                 Message::Digital(request)
             }
             _ => return Err(text::UNSUPPORTED_MODE.into()),
@@ -1928,8 +1938,43 @@ mod digital_tests {
             message: "K2ABC MSG RECEIVE ONLY TEST".into(),
             dial_hz: DIAL as i64,
             max_seconds: 45,
-            reply_to_utc: None,
+            reply_to_utc: profile
+                .mode()
+                .js8_speed()
+                .map(|_| "2026-12-04T12:00:00Z".into()),
         }
+    }
+
+    fn reviewed(profile: Profile) -> Input<'static> {
+        let request = message(profile);
+        let observed = request.reply_to_utc.clone();
+        Input::Digital(request, observed)
+    }
+
+    #[test]
+    fn live_js8_requires_the_reviewed_station_observation_but_free_text_does_not() {
+        let radio = LoopbackTx::default();
+        let session = TxSession::default();
+        session.set_hotkey_ready(true);
+        let prepare = |request, observed| {
+            let ctx = context(&radio, Mode::Js8Turbo);
+            session.arm(&ctx, true, session.stop_epoch()).unwrap();
+            session.prepare(
+                Ok(ctx),
+                Input::Digital(request, observed),
+                session.stop_epoch(),
+            )
+        };
+        let mut request = message(Profile::Js8Turbo);
+        assert!(prepare(request.clone(), None).is_err());
+        assert!(!session.status().armed);
+        assert!(prepare(request.clone(), Some("2026-12-04T12:00:06Z".into())).is_err());
+        request.reply_to_utc = None;
+        assert!(prepare(request.clone(), None).is_err());
+        request.message = "HELLO WORLD".into();
+        let (id, _, _) = prepare(request, None).unwrap();
+        session.finish(id);
+        assert!(!radio.is_keyed());
     }
 
     #[test]
@@ -1962,7 +2007,11 @@ mod digital_tests {
             changed.dial_hz += 1;
             assert!(
                 session
-                    .prepare(Ok(ctx), Input::Digital(changed), session.stop_epoch())
+                    .prepare(
+                        Ok(ctx),
+                        Input::Digital(changed.clone(), changed.reply_to_utc),
+                        session.stop_epoch()
+                    )
                     .is_err()
             );
             assert!(!session.status().armed);
@@ -1975,22 +2024,14 @@ mod digital_tests {
             };
             assert!(
                 session
-                    .prepare(
-                        Ok(ctx),
-                        Input::Digital(message(other)),
-                        session.stop_epoch()
-                    )
+                    .prepare(Ok(ctx), reviewed(other), session.stop_epoch())
                     .is_err()
             );
             assert!(!session.status().armed);
             let ctx = context(&radio, mode);
             session.arm(&ctx, true, session.stop_epoch()).unwrap();
             let (id, _, _) = session
-                .prepare(
-                    Ok(ctx),
-                    Input::Digital(message(profile)),
-                    session.stop_epoch(),
-                )
+                .prepare(Ok(ctx), reviewed(profile), session.stop_epoch())
                 .unwrap();
             assert!(!session.status().armed);
             session.finish(id);
@@ -2008,11 +2049,7 @@ mod digital_tests {
         let ctx = context(&radio, Mode::Js8Turbo);
         session.arm(&ctx, true, session.stop_epoch()).unwrap();
         let (id, cancel, request) = session
-            .prepare(
-                Ok(ctx),
-                Input::Digital(message(Profile::Js8Turbo)),
-                session.stop_epoch(),
-            )
+            .prepare(Ok(ctx), reviewed(Profile::Js8Turbo), session.stop_epoch())
             .unwrap();
         let starts = Mutex::new(Vec::new());
         session

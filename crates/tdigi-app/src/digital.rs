@@ -11,6 +11,14 @@ pub enum Action {
     Live { session: u64, epoch: String },
 }
 
+#[cfg(feature = "audio-output")]
+pub(crate) fn js8_partner(request: &Request) -> Option<&str> {
+    request.profile.mode().js8_speed()?;
+    let first = request.message.split_ascii_whitespace().next()?;
+    let call = first.split('>').next()?;
+    tdigi_core::reporter::valid_call(call).then_some(call)
+}
+
 #[tauri::command]
 pub async fn digital_tx(
     app: AppHandle,
@@ -50,9 +58,13 @@ pub async fn digital_tx(
                 let context = controller
                     .transmit_context(expected_revision, session, request.profile.mode())
                     .map_err(|e| e.message.into());
+                let observed = context
+                    .as_ref()
+                    .ok()
+                    .and_then(|ctx| controller.observed_js8_slot(ctx.target, &request));
                 tx.queue_input(
                     context,
-                    crate::transmit_session::Input::Digital(request),
+                    crate::transmit_session::Input::Digital(request, observed),
                     epoch,
                 )?;
                 Ok(tdigi_core::transmit::text::PREPARING.into())

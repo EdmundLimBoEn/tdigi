@@ -7,12 +7,12 @@ const profiles = {
 
 export function observedSlot(records, profile, dial, message) {
   const speed = profiles[profile]?.[1];
-  const to = message.trim().toUpperCase().split(/\s+/)[0];
+  const to = message.trim().toUpperCase().split(/[>\s]+/)[0];
   if (!speed || !to || to === "CQ") return null;
   for (let i = records.length - 1; i >= 0; i--) {
     const record = records[i];
     const frame = record.js8?.frames.at(-1);
-    if (record.dialHz === dial && record.js8?.complete && record.js8.sender === to
+    if (record.provenance !== "replay" && !record.offAir && record.dialHz === dial && record.js8?.complete && record.js8.sender === to
         && frame?.speed === speed && !frame.lowConfidence && !record.lowConfidence) {
       return frame.slotUtc;
     }

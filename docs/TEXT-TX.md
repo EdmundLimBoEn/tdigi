@@ -69,8 +69,10 @@ may occupy up to 12 consecutive slots, with a separate key and release in
 each. Try `HELLO WORLD`, `K2ABC MSG RECEIVE ONLY TEST` or `CQ DX FN42`.
 The first reply slot is opposite the last received frame from the addressed
 station on the same dial and speed. The CLI takes that frame's UTC explicitly.
-The desktop uses the retained decodes. With no observation, the earliest
-eligible slot is used. Only CQ uses the station's manual parity selection.
+For a callsign-directed radio send, the desktop requires a matching live
+decode from the current session and RF epoch. Missing, changed or low-confidence
+observations block the send. File generation, simulation and unaddressed free
+text work without a prior decode. Only CQ uses the station's manual parity.
 
 RTTY (`rtty`, YAML `RTTY`) uses US ITA2 with explicit shifts, 45.45 baud,
 170 Hz shift, mark high, one start bit, five data bits LSB first and 1.5

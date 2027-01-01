@@ -6,7 +6,7 @@ test("JS8 replies use the last complete matching frame on this dial and speed", 
   const frame = (speed, slotUtc) => ({speed, slotUtc});
   const good = {dialHz: 14078000, js8: {complete: true, sender: "K1ABC",
     frames: [frame("B", "12:00:00"), frame("B", "12:00:10")]}};
-  const records = [good, {...good, dialHz: 7078000},
+  const records = [good, {...good, provenance: "replay", js8: {...good.js8, frames: [frame("B", "12:01:10")]}}, {...good, dialHz: 7078000},
     {...good, js8: {...good.js8, frames: [frame("A", "12:00:15")]}},
     {...good, js8: {...good.js8, complete: false, frames: [frame("B", "12:00:20")]}}];
   assert.equal(observedSlot(records, "js8-fast", 14078000, "k1abc MSG HELLO"), "12:00:10");
