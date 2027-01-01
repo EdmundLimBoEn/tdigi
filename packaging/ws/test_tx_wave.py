@@ -41,6 +41,47 @@ class TxWaveTest(unittest.TestCase):
                 )
                 self.assertIn(message, decoded.stdout)
 
+    def test_noise_and_drift(self):
+        rng = random.Random(7760)
+        decoders = [JT9]
+        if reference := os.environ.get("TDIGI_REFERENCE_JT9"):
+            decoders.append(Path(reference).resolve())
+        for mode, flag, slot in [(8, "-8", 180000), (4, "-5", 90000)]:
+            for message in ["K1ABC K0EDL -12", "CQ DX K1ABC/P FN42"]:
+                with self.subTest(mode=mode, message=message), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    raw = root / "audio.raw"
+                    freq = rng.randint(600, 2300)
+                    subprocess.run(
+                        [JT9, "--tdigi-tx-wave", str(mode), message, str(freq), "0.25", raw],
+                        check=True, timeout=30,
+                    )
+                    data = raw.read_bytes()
+                    samples = struct.unpack(f"<{len(data) // 2}h", data)
+                    pcm = [round(rng.gauss(0, 1800)) for _ in range(slot)]
+                    start = 6000 + rng.randint(-1000, 1000)
+                    # Quadratic time warp gives a linear frequency drift in Hz.
+                    drift = rng.uniform(-1.6, 1.6)
+                    for i in range(len(samples)):
+                        pos = i + drift * i * i / (2 * freq * len(samples))
+                        j = int(pos)
+                        if j + 1 >= len(samples):
+                            break
+                        pcm[start + i] += round(samples[j] + (pos - j) * (samples[j + 1] - samples[j]))
+                    wav = root / "261205_000000.wav"
+                    with wave.open(str(wav), "wb") as output:
+                        output.setparams((1, 2, 12000, slot, "NONE", "not compressed"))
+                        output.writeframes(struct.pack(f"<{slot}h", *pcm))
+                    for decoder in decoders:
+                        decoded = subprocess.run(
+                            [decoder, flag, "-p", "15" if mode == 8 else "7", "-w", "0",
+                             "-d", "2", "-a", root, "-t", root, wav],
+                            cwd=root, text=True, capture_output=True, check=True, timeout=30,
+                        )
+                        rows = [line.split() for line in decoded.stdout.splitlines() if message in line]
+                        self.assertTrue(any(" ".join(row[5:]) == message and abs(int(row[3]) - freq) <= 4
+                                            for row in rows), (decoder, decoded.stdout))
+
     def test_unwhitened_contest_payload(self):
         # WSJT-X ft8code "<PA9XYZ> <G4ABC> 580256 KP40HU"
         bits = "10000111101100101010110110010100110110001000000000101010111011110110111100101"

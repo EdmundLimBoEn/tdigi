@@ -441,8 +441,15 @@ impl TxSession {
             Tci(Arc<tdigi_core::radio::tci::Transmitter>),
             Dax(Box<dyn tdigi_core::radio::interfaces::TxAudioSink>),
         }
+        // Device errors revoke the same permit checked inside CAT preflight.
+        // Keep this separate from the job token so failures remain visible.
+        let cancel = cancel.child();
         let sound_card = || -> Result<Output> {
-            let sink = CpalTxSink::open(settings.transmit.output_device.clone(), samples.clone())?;
+            let sink = CpalTxSink::open(
+                settings.transmit.output_device.clone(),
+                samples.clone(),
+                cancel.clone(),
+            )?;
             if cancel.is_cancelled() {
                 return Err(tdigi_core::transmit::text::STOPPED.into());
             }

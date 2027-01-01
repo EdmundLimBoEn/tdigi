@@ -360,6 +360,20 @@ fn chrono_clocks_padded_audio_and_release_invalidates_permit() {
     worker.join().unwrap()
 }
 #[test]
+fn capture_loss_during_preflight_never_keys() {
+    let cancel = Cancel::new();
+    let loss = cancel.clone();
+    let (settings, worker) = server(move |mut ws| {
+        loss.cancel();
+        tx_setup(&mut ws);
+        expect(&mut ws, "AUDIO_STOP:1;");
+    });
+    let tx = Transmitter::new(settings, 14074000).unwrap();
+    let result = tx.key_with_cancel(tx.prepare_key().unwrap(), Instant::now() + TIMEOUT, &cancel);
+    assert!(result.is_err());
+    worker.join().unwrap();
+}
+#[test]
 fn wrong_dial_never_keys() {
     let (settings, worker) = server(|mut ws| {
         tx_setup(&mut ws);

@@ -62,6 +62,9 @@ impl Shared {
         watchdog_deadline: Option<Instant>,
         now: impl FnOnce() -> Instant,
     ) -> Result<()> {
+        if let Some(audio) = &gate.pending_audio {
+            audio.mute();
+        }
         let released = self.ptt.release(Instant::now() + RELEASE_TIMEOUT);
         // The watchdog cannot take the gate here. Check at PTT confirmation,
         // before the independent audio stop can consume its own timeout.

@@ -1,12 +1,65 @@
 # Transmit test plan
 
-This plan is for a future transmit-capable build. The slot scheduler alone does
-not provide transmission, PTT control, or the safety controls in this plan.
+This plan covers the manual transmit path at `4259086` and its safety fixes.
+Send **one standard FT8 or FT4 message per operator request**.
+Desktop Send controls exist for the IC-705, G90, TCI and OpenHPSDR.
+The CLI has `tci-send --licensed` and `openhpsdr-tx --arm`.
+Other PTT adapters can be exercised in tests without a desktop Send button.
+At this baseline, JS8Call, RTTY, CW, PSK31 and Olivia have receive fixtures
+only. Check them separately from the FT waveform encoder. **Stop TX** is
+the halt control. Run this gate with automation disabled. No Tune carrier,
+sequence or automatic reply should start. Tuning the receive display and
+decoding a directed call must never key the radio during the manual trial.
+
+## Offline gate
+
+Use loopback, the CI-V simulator and isolated ALSA null devices only. Leave
+all physical ports and audio hardware disconnected. Build the
+[packaged WS adapter](../packaging/ws/README.md) first. Set
+`TDIGI_TEST_TX_JT9` to its absolute path. The optional reference below
+is the stock WSJT-X file decoder. It does not need the waveform extension.
+
+```sh
+TDIGI_JT9_EXE="$TDIGI_TEST_TX_JT9" TDIGI_REFERENCE_JT9=/usr/bin/jt9 python3 packaging/ws/test_tx_wave.py
+cargo test --locked -p tdigi-core --features audio-input --lib transmit:: -- --ignored --test-threads=1
+cargo test --locked -p tdigi-core --features audio-input --lib hamlib_dummy -- --ignored
+cargo test --locked -p tdigi-core --features audio-input --lib hamlib_g90_over_pty -- --ignored
+cargo test --locked --workspace
+node --test crates/tdigi-app/tests/*.test.mjs
+```
+
+- Compare decoded text and offset after seeded noise, drift and start jitter.
+  Exercise the 12 kHz loopback and the 48 kHz resampling path. The expected
+  waveforms have 151,680 frames for FT8 and 60,480 frames for FT4 at 12 kHz.
+- Check both slot parities, midnight and fractional boundaries. Schedule audio
+  500 ms into a 15 s FT8 or 7.5 s FT4 UTC slot. Start PTT preparation
+  200 ms before audio. A start more than 100 ms late must abort.
+- When testing with automatic slot selection, answer a decoded station on
+  the opposite period. Try an EVEN and an ODD decode, including FT4 at
+  7.5 seconds. For a new CQ, deliberately choose the transmit period.
+  Neither selecting a row nor changing the period should bypass Arm.
+- Check the rigctld dummy rig on loopback and the G90 on a pseudo-terminal.
+  Require a matching dial and simplex. Check rigctld XIT, IC-7760 ΔTX and
+  SmartSDR's explicit `xit_on=0` separately. Do not assume all radios expose
+  an offset check. For G90 and flrig, verify XIT at the radio.
+- Interrupt receive or output during preflight. Expect no key command.
+  Inject a failed audio write and drop the rigctld OFF reply. The trace
+  should show initial OFF, ON, mute, OFF, then a fresh OFF on Stop. Block
+  rearming while release is unknown. A failed device drain can leave audio
+  unconfirmed even after PTT release.
+- Disconnect a simulated TCI server mid-message. On reconnect verify OFF
+  and its readback before exit. Repeat with the server left offline. Require
+  a failed exit and an explicit warning to check PTT on the radio.
+- Stall a sink through watchdog expiry. Require release independent of the
+  blocked writer, then a fault and no automatic restart. Exercise the two
+  desktop Stop buttons and Ctrl+Alt+Shift+T with another window focused.
+  On Linux, run `scripts/smoke-tx-controls.py` under Xvfb with the desktop
+  binary and a temporary screenshot directory as arguments.
 
 ## Message checks
 
 For FT8 and FT4, verify that the desktop checks the sender against **My Call**
-and `tci-send` checks it against `station.call` before invoking the encoder.
+and both CLI send commands check it against `station.call` before encoding.
 With `K0EDL` configured, `K0EDL K1ABC -12`
 must fail because `K1ABC` is sending. Both `K1ABC K0EDL -12` and `CQ DX K0EDL OJ11`
 pass this check. Letter case is ignored. A `/P` or `/R` suffix must match exactly.
@@ -55,13 +108,14 @@ Record the radio, OS, TDIGI revision, selected audio and PTT devices, power,
 audio level, and results for each test. Stop immediately if the radio remains
 keyed or the signal is distorted.
 
-1. Confirm that transmit starts disabled after a fresh install and restart.
-   Confirm that an empty callsign prevents transmission.
+1. Confirm a fresh profile starts disabled and an empty callsign blocks TX.
+   Trusted local profiles may retain settings across restarts. An arm must
+   never survive a restart.
 2. Select an FT8 message and an even slot. Enable transmit explicitly, confirm
    licence privileges, arm, and send once. Confirm that an arm expires after
    60 seconds, is consumed by a send, and is cleared by Stop or a configuration
-   change. The regional band-envelope check is not a country- or licence-class
-   allocation database: the operator must verify local privileges. Confirm that PTT leads the audio and releases after the audio ends.
+   change. Verify local licence privileges independently of the regional
+   band check. Confirm that PTT leads audio and releases after it ends.
    Check the signal with the monitor receiver and decode the intended message.
 3. Repeat for an odd slot and for FT4, checking the 15-second and 7.5-second
    UTC boundaries. Confirm the chosen audio offset on the monitor receiver.
@@ -72,26 +126,39 @@ keyed or the signal is distorted.
    separate tests. Confirm that audio stops and PTT releases in each case.
    On Linux, use an X11 session for the global shortcut. Wayland transmit stays
    unavailable until a global shortcut backend is available.
-6. Trigger the watchdog and verify that it releases PTT. Verify that no
-   transmission resumes without a new operator action.
-7. Separately disconnect the control cable and the audio device during a
-   transmission. Confirm that PTT releases where the connection permits it.
-   Check the physical radio PTT indicator, not only the app status.
-8. Quit the app during a transmission and confirm that PTT releases. Repeat
-   after restarting the app and confirming transmit remains disabled.
-9. Confirm that automatic replies and sequencing stay off until enabled
-   separately. Verify that an ordinary decode does not start a transmission.
+6. Keep deliberate disconnects and watchdog stalls in simulation. On the
+   bench, check the radio's RX indicator and meter after Stop and app quit.
+   If control is lost, stop at the radio immediately.
+7. Restart, confirm the app is disarmed and verify that receiving another
+   message never restarts TX. Disable transmit after the trial.
 
 Standalone serial and VOX remain unavailable for enabled transmit settings.
 For CAT, repeat the failure and stop checks for each supported backend. Check
-that split operation and a dial change between arming and keying are rejected. A disconnected control cable may prevent software
-from sending a release command; use the radio's physical controls to recover.
+that split and a dial change before keying block guarded CAT transmission.
+A broken control connection can prevent a software release.
 
-## IC-7760
+### G90 dummy-load trial
 
-Use the [IC-7760 hardware checklist](radios/IC-7760-CHECKLIST.md) from the
-IC-7760 driver branch. Verify the CI-V port or USB SEND line, USB audio routing,
-and radio data-mode settings before running the dummy-load checks above.
+- [ ] Follow the [G90 setup](radios/Xiegu-G90.md). Verify ACC audio, the
+  head's CI-V port, U-D, simplex, VOX off and RIT/XIT off. Verify RX on
+  connection, then confirm that TDIGI follows the selected VFO.
+- [ ] At minimum power into the load, arm one message with CAT. Check
+  the decoded call, meter, Stop and physical return to RX. Repeat with RTS
+  only if the interface wiring and independent hardware timeout allow it.
+
+### IC-7760 dummy-load trial
+
+- [ ] Follow the [hardware checklist](radios/IC-7760-CHECKLIST.md).
+  Verify the controller USB AF path, Main dial, data modulation source,
+  split and ΔTX off. Leave USB SEND off when opening the port.
+- [ ] Confirm scope and deck I/Q sessions reject TX. Use only a guarded
+  AF path with a supported Send control for a low-power CAT trial. If no
+  such control is available, record the trial as blocked. Do not bypass Arm.
+- [ ] Check RX, power and ALC after one message and after Stop. Verify the
+  [CI-V timeout](https://www.icomeurope.com/wp-content/uploads/2025/01/IC-7760_ENG_Basic_1.pdf#page=61).
+  Require a separate hardware timeout before testing RTS or DTR USB SEND.
+
+## IC-7760 simulator guards
 
 For native IC-7760 PTT with an expected dial, check these cases with CAT, RTS
 and DTR. The [basic manual, p. 3-2](https://www.icomeurope.com/wp-content/uploads/2025/01/IC-7760_ENG_Basic_1.pdf#page=27)

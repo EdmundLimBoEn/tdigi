@@ -109,3 +109,45 @@ fn cli_profile_defaults_to_rx_and_send_needs_consent() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("--arm"));
 }
+
+#[test]
+fn send_checks_station_call_before_encoding_or_radio_discovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("profile.yaml");
+    let base = include_str!("../../../examples/openhpsdr.yaml")
+        .replace("192.168.1.20", "127.0.0.1")
+        .replace("enabled: false", "enabled: true");
+    for mode in ["FT8", "FT4"] {
+        let profile = base.replace("mode: FT8", &format!("mode: {mode}"));
+        std::fs::write(
+            &settings,
+            format!("{profile}\nstation: {{call: ' k0edl '}}\n"),
+        )
+        .unwrap();
+        for (message, expected) in [
+            ("K0EDL K1ABC -12", "station.call"),
+            ("CQ DX K1ABC FN42", "station.call"),
+            ("CQ K0EDL/P", "station.call"),
+            ("cq dx k0edl oj11", "missing-jt9"),
+        ] {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_tdigi"));
+            command
+                .args(["openhpsdr-tx", "--arm", "--settings"])
+                .arg(&settings);
+            if mode == "FT4" {
+                command.arg("--ft4");
+            }
+            let result = command
+                .env("XDG_CACHE_HOME", dir.path())
+                .args(["--message", message, "--jt9"])
+                .arg(dir.path().join("missing-jt9"))
+                .output()
+                .unwrap();
+            let error = String::from_utf8(result.stderr).unwrap();
+            assert!(
+                !result.status.success() && error.contains(expected),
+                "{mode} {message}: {error}"
+            );
+        }
+    }
+}
