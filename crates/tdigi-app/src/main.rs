@@ -4,6 +4,7 @@
 mod audio;
 mod awards;
 mod controller;
+mod digital;
 mod discovery;
 mod picker;
 #[cfg(any(test, target_os = "linux"))]
@@ -1278,6 +1279,7 @@ fn main() {
             awards::import_country_files,
             get_state,
             recording,
+            digital::digital_tx,
             tx_status,
             tx_stop,
             remember_calls,

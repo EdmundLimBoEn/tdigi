@@ -1,3 +1,4 @@
+import { digitalControls } from "./digital.js";
 import { Spots } from "./spots.js";
 import { History } from "./history.js";
 import { KiwiSlices } from "./kiwi-slices.js";
@@ -40,6 +41,7 @@ const kiwiSlices = new KiwiSlices(el("kiwi-slices"));
 const listener = new ListenControls(scope, invoke, () => state, render);
 const spots = new Spots(history, listener, invoke);
 const tx = new TransmitControls(invoke, el("tx-state"), el("tx-watchdog"), [el("tx-stop"), el("tx-stop-dialog")]);
+digitalControls(invoke, tx, () => state, () => records);
 el("tx-arm").onclick = async () => {
   if (!state || scope.radioScope) return;
   const mode = state.sessionRequested?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode)

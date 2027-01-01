@@ -1118,7 +1118,7 @@ impl Controller {
         {
             return Err(unavailable());
         }
-        if !mode.is_jt9() {
+        if !mode.is_jt9() && !crate::transmit_session::supports_digital(mode, &inner.settings) {
             return Err(CommandError::new("Transmit", text::UNSUPPORTED_MODE, None));
         }
         // Multi-Kiwi flattens several independent receivers into one slice list.
@@ -1337,6 +1337,46 @@ impl Controller {
             inner.settings.station.grid.clone(),
             inner.state.config_revision,
         )
+    }
+
+    #[cfg(feature = "audio-output")]
+    pub(crate) fn observed_js8_slot(
+        &self,
+        target: TransmitTarget,
+        request: &tdigi_core::transmit::digital::Request,
+    ) -> Option<String> {
+        let partner = crate::digital::js8_partner(request)?;
+        let (speed, _) = target.mode.js8_speed()?;
+        let inner = self.0.lock().unwrap();
+        inner.state.records.iter().rev().find_map(|record| {
+            let meta = record.js8.as_ref()?;
+            let frame = meta.frames.last()?;
+            let rf = record.rf_context.as_ref()?;
+            (record.session_id == target.session_id
+                && rf.session_id == target.session_id
+                && rf.rf_epoch == target.rf_epoch
+                && rf.receiver_id == "default"
+                && record.provenance == "live"
+                && record.off_air != Some(true)
+                && record.dial_hz == request.dial_hz
+                && record.low_confidence == Some(false)
+                && meta.complete
+                && meta
+                    .sender
+                    .as_ref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(partner))
+                && frame.speed == speed
+                && !frame.low_confidence)
+                .then(|| frame.slot_utc.clone())
+        })
+    }
+
+    pub fn digital_settings(&self, revision: u64) -> Result<Settings, &'static str> {
+        let inner = self.0.lock().unwrap();
+        if inner.closing || inner.writing_settings || inner.state.config_revision != revision {
+            return Err(tdigi_core::transmit::text::STOPPED);
+        }
+        Ok(inner.settings.clone())
     }
 
     pub fn settings_view(&self) -> SettingsView {
@@ -4379,3 +4419,105 @@ slices: [{name: cw, mode: CW, offset_hz: 0, decoder: cw}]"#;
 
 #[cfg(test)]
 mod picker_tests;
+
+#[cfg(all(test, feature = "audio-output"))]
+mod digital_tests {
+    use super::*;
+    use tdigi_core::{
+        decoder::{Mode, Provenance},
+        js8::Js8Backend,
+        slot::Slot,
+        transmit::digital::{Profile, Request},
+    };
+
+    #[test]
+    #[ignore = "requires JS8Call 2.2 receive and encode adapters"]
+    fn directed_js8_matches_a_decoded_sender_in_the_current_capture() {
+        let mut settings = Settings::default();
+        settings.station.call = "K1ABC".into();
+        let target = TransmitTarget {
+            mode: Mode::Js8Turbo,
+            session_id: 42,
+            config_revision: 7,
+            rf_epoch: 3,
+            dial_hz: 14_078_000,
+        };
+        let mut request = Request {
+            profile: Profile::Js8Turbo,
+            message: "K2ABC ACK".into(),
+            dial_hz: target.dial_hz as i64,
+            max_seconds: 45,
+            reply_to_utc: None,
+        };
+        let cancel = Cancel::new();
+        let incoming = request.generate(&settings, &cancel).unwrap();
+        let mut pcm = vec![0; 1200];
+        pcm.extend(
+            incoming
+                .first_frame()
+                .iter()
+                .map(|x| (x * 32767.).round() as i16),
+        );
+        pcm.resize(target.mode.frames_per_slot(), 0);
+        let utc = time::macros::datetime!(2026-12-04 12:00:06 UTC);
+        let mut backend = Js8Backend::new(target.mode, "js8".into(), request.dial_hz).unwrap();
+        let mut decode = backend
+            .decode_slot(
+                Slot {
+                    utc,
+                    pcm,
+                    clipped: 0,
+                },
+                &cancel,
+            )
+            .unwrap()
+            .decodes
+            .remove(0);
+        let controller = Controller::default();
+        let record = |decode| {
+            let mut inner = controller.0.lock().unwrap();
+            inner.state.session_id = target.session_id;
+            inner.state.record_received_at(
+                ReceiveRecord::Digital(decode),
+                Some(RfContext {
+                    receiver_id: "default".into(),
+                    session_id: target.session_id,
+                    rf_epoch: target.rf_epoch,
+                    slice_id: "js8".into(),
+                }),
+                None,
+                "",
+            );
+        };
+        request.message = "K1ABC MSG HELLO".into();
+        record(decode.clone());
+        assert_eq!(controller.observed_js8_slot(target, &request), None);
+        decode.provenance = Provenance::Live;
+        record(decode);
+        assert_eq!(
+            controller.observed_js8_slot(target, &request).as_deref(),
+            Some("2026-12-04T12:00:06Z")
+        );
+        for changed in [
+            TransmitTarget {
+                mode: Mode::Js8Fast,
+                ..target
+            },
+            TransmitTarget {
+                rf_epoch: 4,
+                ..target
+            },
+            TransmitTarget {
+                session_id: 43,
+                ..target
+            },
+        ] {
+            assert_eq!(controller.observed_js8_slot(changed, &request), None);
+        }
+        request.dial_hz += 1;
+        assert_eq!(controller.observed_js8_slot(target, &request), None);
+        request.dial_hz -= 1;
+        request.message = "K3ABC ACK".into();
+        assert_eq!(controller.observed_js8_slot(target, &request), None);
+    }
+}

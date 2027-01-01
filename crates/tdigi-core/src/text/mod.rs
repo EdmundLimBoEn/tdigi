@@ -2,7 +2,7 @@
 mod olivia;
 use olivia::Olivia;
 mod psk;
-mod rtty;
+pub(crate) mod rtty;
 use psk::Psk31;
 pub use rtty::Rtty;
 
@@ -40,6 +40,8 @@ impl TextDecoder {
             Mode::Rtty => Receiver::Rtty(Box::default()),
             Mode::Psk31 => Receiver::Psk31(Box::default()),
             Mode::Olivia => Receiver::Olivia(Box::new(Olivia::new(8)?)),
+            Mode::Olivia8Narrow => Receiver::Olivia(Box::new(Olivia::profile(8, 250)?)),
+            Mode::Olivia32 => Receiver::Olivia(Box::new(Olivia::profile(32, 1000)?)),
             Mode::Olivia16 => Receiver::Olivia(Box::new(Olivia::new(16)?)),
             _ => return Err("not a streaming text mode".into()),
         };

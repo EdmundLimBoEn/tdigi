@@ -53,6 +53,19 @@ button svg { width:17px;height:17px;vertical-align:middle;fill:none;stroke:curre
 .seg button { border:0;border-radius:0;height:100%;padding:4px clamp(5px,.8vw,14px); }
 .seg button.on { color:var(--focus);box-shadow:inset 0 -2px 0 var(--focus); }
 .seg button:not(.on).pending { box-shadow:inset 0 -2px 0 var(--dim); }
+#digital-dialog { width:min(480px,94vw);color:var(--text);background:var(--bg1);border:1px solid var(--line2);border-radius:10px;padding:20px; }
+#digital-form { display:grid;gap:14px; }
+#digital-form h2,#digital-form p { margin:0; }
+#digital-form p { color:var(--dim); }
+#digital-form output { color:var(--focus);overflow-wrap:anywhere; }
+#digital-fields { display:grid;gap:12px;grid-template-columns:1fr 1fr;border:0;margin:0;padding:0;min-width:0; }
+#digital-fields label { display:grid;gap:5px;min-width:0; }
+#digital-fields label:last-child { grid-column:1/-1; }
+#digital-fields input { min-width:0;background:var(--bg);border:1px solid var(--line2);border-radius:5px;padding:7px; }
+#digital-form div { display:flex;flex-wrap:wrap;gap:8px; }
+#digital-form div:last-child { padding-top:14px;border-top:1px solid var(--line); }
+#digital-stop,#digital-close { margin-left:auto; }
+#digital-stop { color:var(--focus); }
 #tx-state,#tx-watchdog { overflow-wrap:anywhere;max-width:20vw; }
 #swl { font-weight:600;margin-right:8px; }
 .bandbar>button { padding:3px 7px; }

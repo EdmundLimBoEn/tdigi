@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod digital;
 mod output;
 mod qrz;
 
@@ -67,6 +68,8 @@ enum Probe {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Generate verified text-mode WAVs or send to the simulator without radio or audio devices.
+    DigitalTx(digital::Args),
     /// Stream IC-7760 display rows over controller USB CI-V until Ctrl-C.
     Scope(scope::Args),
     /// Inspect receiver hardware without transmitting
@@ -196,7 +199,7 @@ struct DecoderOptions {
     /// Show slice state changes on stderr
     #[arg(long)]
     slice_status: bool,
-    /// Skip a mode for this session. Repeat as needed. Use js8call for all speeds or olivia for both profiles
+    /// Skip a mode for this session. Repeat as needed. Use js8call for all speeds or olivia for all profiles
     #[arg(long = "disable-mode", value_enum, value_name = "MODE")]
     disable_modes: Vec<ModeArg>,
     #[arg(
@@ -448,6 +451,9 @@ enum DirectMode {
     Psk31,
     Olivia,
     Olivia16,
+    #[value(name = "olivia8-250")]
+    Olivia8Narrow,
+    Olivia32,
     #[value(alias = "js8")]
     Js8Call,
     Js8Fast,
@@ -465,6 +471,8 @@ impl DirectMode {
             Self::Psk31 => ("psk31", Mode::Psk31),
             Self::Olivia => ("olivia", Mode::Olivia),
             Self::Olivia16 => ("olivia16", Mode::Olivia16),
+            Self::Olivia8Narrow => ("olivia8-250", Mode::Olivia8Narrow),
+            Self::Olivia32 => ("olivia32", Mode::Olivia32),
             Self::Js8Call => ("js8call", Mode::Js8),
             Self::Js8Fast => ("js8fast", Mode::Js8Fast),
             Self::Js8Turbo => ("js8turbo", Mode::Js8Turbo),
@@ -490,6 +498,9 @@ enum ModeArg {
     Js8Slow,
     Olivia,
     Olivia16,
+    #[value(name = "olivia8-250")]
+    Olivia8Narrow,
+    Olivia32,
     Rtty,
     Cw,
     Psk31,
@@ -512,6 +523,8 @@ impl From<ModeArg> for Mode {
             ModeArg::Js8Slow => Self::Js8Slow,
             ModeArg::Olivia => Self::Olivia,
             ModeArg::Olivia16 => Self::Olivia16,
+            ModeArg::Olivia8Narrow => Self::Olivia8Narrow,
+            ModeArg::Olivia32 => Self::Olivia32,
             ModeArg::Rtty => Self::Rtty,
             ModeArg::Cw => Self::Cw,
             ModeArg::Psk31 => Self::Psk31,
@@ -1227,6 +1240,7 @@ fn open_receiver(
 fn run(cli: Cli, console: &Console) -> Result<()> {
     let command = match cli.command {
         Command::Scope(args) => return args.run(),
+        Command::DigitalTx(args) => return args.run(console),
         Command::Probe(Probe::Ic7760Iq) => {
             console.install_interrupt_handler()?;
             let cancel = console.session_cancel();
@@ -2760,6 +2774,8 @@ mod tests {
             (Some("--mode=PSK31"), Mode::Psk31, "psk31"),
             (Some("--mode=Olivia"), Mode::Olivia, "olivia"),
             (Some("--mode=Olivia16"), Mode::Olivia16, "olivia"),
+            (Some("--mode=olivia8-250"), Mode::Olivia8Narrow, "olivia"),
+            (Some("--mode=olivia32"), Mode::Olivia32, "olivia"),
             (Some("--mode=JS8Call"), Mode::Js8, "js8call"),
             (Some("--mode=jS8"), Mode::Js8, "js8call"),
             (Some("--mode=JS8Fast"), Mode::Js8Fast, "js8call"),

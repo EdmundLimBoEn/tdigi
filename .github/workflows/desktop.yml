@@ -89,13 +89,24 @@ jobs:
           TDIGI_OLIVIA_FIXTURE="$RUNNER_TEMP/olivia-fixture" cargo test --release --locked -p tdigi-core text::olivia::tests::exact_olivia_8_and_16_through_iq -- --ignored --exact --nocapture
       - name: Verify pinned JS8 receive helper
         run: |
-          sudo apt-get install -y --no-install-recommends js8call=2.2.0+ds-5build2 qtbase5-dev python3-numpy python3-scipy minimodem
+          sudo apt-get install -y --no-install-recommends js8call=2.2.0+ds-5build2 qtbase5-dev python3-numpy python3-scipy minimodem gfortran libboost-dev
           git clone --depth 1 --branch v2.2.0-ga https://github.com/js8call/js8call "$RUNNER_TEMP/js8call"
           helpers/js8/build.sh "$RUNNER_TEMP/js8call" "$RUNNER_TEMP/tdigi-js8-text"
           echo "TDIGI_JS8=$(command -v js8)" >> "$GITHUB_ENV"
           echo "TDIGI_JS8_TEXT=$RUNNER_TEMP/tdigi-js8-text" >> "$GITHUB_ENV"
           cargo test --release --locked -p tdigi-core text::rtty::tests::minimodem_agrees_on_the_real_usb_slice -- --ignored --exact --nocapture
           TDIGI_JS8_TEXT="$RUNNER_TEMP/tdigi-js8-text" TDIGI_JS8="$(command -v js8)" cargo test --release --locked -p tdigi-core js8::iq_tests -- --ignored --nocapture --test-threads=1
+      - name: Verify text transmit with JS8Call, minimodem and the upstream Olivia receiver
+        run: |
+          helpers/js8/build-encoder.sh "$RUNNER_TEMP/js8call" "$RUNNER_TEMP/tdigi-js8-encode"
+          export TDIGI_JS8_ENCODE="$RUNNER_TEMP/tdigi-js8-encode"
+          curl --retry 3 -fsSL https://archive.ubuntu.com/ubuntu/pool/universe/f/fldigi/fldigi_4.2.03.orig.tar.gz -o "$RUNNER_TEMP/fldigi.tar.gz"
+          echo "b5c258a487858280be8d721dbdcd62c7effabfda0f71c7f18106cbd3020829a6  $RUNNER_TEMP/fldigi.tar.gz" | sha256sum -c -
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/fldigi.tar.gz" fldigi-4.2.03/src/include/jalocha
+          export TDIGI_OLIVIA_REFERENCE="$RUNNER_TEMP/olivia-reference"
+          c++ -std=gnu++14 -O2 -I"$RUNNER_TEMP/fldigi-4.2.03/src/include/jalocha" scripts/olivia-reference.cpp -o "$TDIGI_OLIVIA_REFERENCE"
+          cargo test --release --locked -p tdigi-core --lib transmit::digital:: -- --ignored --nocapture --test-threads=1
+          cargo test --release --locked -p tdigi-app --features custom-protocol digital_tests::directed_js8 -- --ignored --nocapture
       - name: Verify native monitor DOM and capture replay screenshot
         run: |
           bash scripts/smoke-ui.sh --app "$(command -v tdigi-desktop)" --out "$PWD/dist/native-smoke"

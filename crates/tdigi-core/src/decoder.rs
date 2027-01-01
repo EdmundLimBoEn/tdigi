@@ -28,6 +28,10 @@ pub enum Mode {
     Olivia,
     #[serde(rename = "OLIVIA16")]
     Olivia16,
+    #[serde(rename = "OLIVIA8_250")]
+    Olivia8Narrow,
+    #[serde(rename = "OLIVIA32")]
+    Olivia32,
     #[serde(rename = "JS8Call", alias = "JS8")]
     Js8,
     #[serde(rename = "JS8Fast")]
@@ -45,7 +49,7 @@ impl Mode {
             Self::Cw => "cw",
             Self::Rtty => "rtty",
             Self::Psk31 => "psk31",
-            Self::Olivia | Self::Olivia16 => "olivia",
+            Self::Olivia | Self::Olivia16 | Self::Olivia8Narrow | Self::Olivia32 => "olivia",
             Self::Js8 | Self::Js8Fast | Self::Js8Turbo | Self::Js8Slow => "js8call",
         }
     }
@@ -55,7 +59,13 @@ impl Mode {
         match self {
             Self::Ft8 => 15_000_000_000,
             Self::Ft4 => 7_500_000_000,
-            Self::Cw | Self::Rtty | Self::Psk31 | Self::Olivia | Self::Olivia16 => 0,
+            Self::Cw
+            | Self::Rtty
+            | Self::Psk31
+            | Self::Olivia
+            | Self::Olivia16
+            | Self::Olivia8Narrow
+            | Self::Olivia32 => 0,
             Self::Js8 => 15_000_000_000,
             Self::Js8Fast => 10_000_000_000,
             Self::Js8Turbo => 6_000_000_000,
@@ -87,6 +97,8 @@ impl Mode {
             Self::Psk31 => Some("31.25 baud"),
             Self::Olivia => Some("8/500"),
             Self::Olivia16 => Some("16/500"),
+            Self::Olivia8Narrow => Some("8/250"),
+            Self::Olivia32 => Some("32/1000"),
             _ => None,
         }
     }
@@ -129,7 +141,7 @@ impl fmt::Display for Mode {
             Self::Cw => "CW",
             Self::Rtty => "RTTY",
             Self::Psk31 => "PSK31",
-            Self::Olivia | Self::Olivia16 => "Olivia",
+            Self::Olivia | Self::Olivia16 | Self::Olivia8Narrow | Self::Olivia32 => "Olivia",
             _ => "JS8Call",
         })
     }

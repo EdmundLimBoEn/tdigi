@@ -8,6 +8,29 @@
 <script type="module" src="ipc.js"></script>
 </head>
 <body>
+<dialog id="digital-dialog" aria-labelledby="digital-title">
+  <form id="digital-form">
+    <h2 id="digital-title">JS8, RTTY and Olivia</h2>
+    <fieldset id="digital-fields">
+      <label>Mode<select name="profile">
+        <option value="js8">JS8 Normal</option><option value="js8-fast">JS8 Fast</option>
+        <option value="js8-turbo">JS8 Turbo</option><option value="js8-slow">JS8 Slow</option>
+        <option value="rtty">RTTY 45.45 / 170</option>
+        <option value="olivia-8-250">Olivia 8/250</option><option value="olivia-8-500">Olivia 8/500</option>
+        <option value="olivia-16-500">Olivia 16/500</option><option value="olivia-32-1000">Olivia 32/1000</option>
+      </select></label>
+      <label>Dial (Hz)<input name="dial" type="number" min="1" required></label>
+      <label>Continuous limit (s)<input name="limit" type="number" value="45" min="1" max="60" required></label>
+      <label>Message<input name="message" maxlength="120" required autocomplete="off" spellcheck="false"></label>
+    </fieldset>
+    <p>Use 1500 Hz audio. The watchdog takes priority. RTTY and Olivia have a 50% duty limit.</p>
+    <output id="digital-result" role="status"></output>
+    <div><button value="save">Save WAV</button><button value="simulate">Simulate</button>
+      <button type="button" id="digital-close">Close</button></div>
+    <div><button id="digital-radio" value="live">Arm radio</button>
+      <button id="digital-stop" type="button">Stop TX</button></div>
+  </form>
+</dialog>
 <dialog id="ic705-message">
   <form method="dialog">
     <label for="ic705-text" id="ic705-prompt">Standard message</label>
@@ -45,6 +68,7 @@
   <div class="seg" id="bands" aria-label="Band"></div>
   <div class="spacer"></div>
   <span id="swl">SWL MODE — RX ONLY, TX DISABLED</span>
+  <button type="button" id="digital-open" aria-haspopup="dialog" aria-controls="digital-dialog">Text TX</button>
   <span id="tx-state" role="status">Not transmitting</span><span id="tx-watchdog">Watchdog off</span><button type="button" id="tx-arm">Arm TX</button><button type="button" id="tx-send" hidden>Send message</button><button type="button" id="tx-stop" aria-keyshortcuts="Control+Alt+Shift+T" title="Stop transmitting (Ctrl+Alt+Shift+T). Not available on Linux Wayland.">Stop TX</button>
 </div>
 <section class="scope" aria-label="Shared spectrum">
@@ -375,6 +399,8 @@
       <h3>Listen</h3>
       <label for="audio-output">Output:</label>
       <select id="audio-output"></select>
+      <label for="tx-limit">Transmit watchdog (15–60 seconds)</label>
+      <input id="tx-limit" type="number" min="15" max="60" step="1">
       <fieldset id="ic705-tx" hidden>
         <legend id="native-tx-title">IC-705 transmit</legend>
         <p id="ic705-advice">Use USB-D, USB modulation, simplex and a 3-minute timeout. Verify the output on a dummy load.</p>

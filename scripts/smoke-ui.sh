@@ -181,7 +181,7 @@ def assert_layout(data, expected_slices, expected_band):
     assert "UTC" in layout["status"] and "SGT" in layout["status"] and "Center" in layout["status"], layout
     controls = layout["txControls"]
     ids = [control.split('id="', 1)[1].split('"', 1)[0] if 'id="' in control else control for control in controls]
-    expected_controls = {"tx-arm", "tx-stop", "tx-stop-dialog", "tx-send", "ic705-output", "ic705-enable", "g90-method", "contact-frequency"}
+    expected_controls = {"digital-open", "digital-stop", "tx-limit", "tx-arm", "tx-stop", "tx-stop-dialog", "tx-send", "ic705-output", "ic705-enable", "g90-method", "contact-frequency"}
     assert Counter(ids) == Counter(expected_controls), controls
 
 idle = run(None, "idle.json")
