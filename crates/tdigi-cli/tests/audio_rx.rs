@@ -693,6 +693,57 @@ fn record_ft4_and_decode_the_saved_audio() {
     assert!(!dir.join("iq-1.sigmf-data").exists());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn non_utf8_wav_path_is_reported_before_creating_recording_files() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let tmp = tempfile::tempdir().unwrap();
+    let wav = tmp.path().join(OsStr::from_bytes(b"replay-\xff.wav"));
+    std::fs::copy(FT4_WAV, &wav).unwrap();
+    let root = tmp.path().join("recordings");
+    let output = wav_cli(&wav, support::START, "ft4")
+        .arg("--record")
+        .arg(&root)
+        .arg("--jt9")
+        .arg(support::executable("TDIGI_JT9", "jt9"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("UTF-8 WAV path"));
+    assert!(!root.exists());
+}
+
+#[test]
+fn oversized_session_metadata_does_not_prevent_a_new_recording() {
+    use std::fs;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let broken = root.join("bad");
+    fs::create_dir(&broken).unwrap();
+    fs::write(broken.join(".recording"), []).unwrap();
+    fs::File::create(broken.join("session.json"))
+        .unwrap()
+        .set_len(8 * 1024 * 1024 + 1)
+        .unwrap();
+    let output = wav_cli(Path::new(FT4_WAV), support::START, "ft4")
+        .arg("--record")
+        .arg(root)
+        .arg("--jt9")
+        .arg(support::executable("TDIGI_JT9", "jt9"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("8 MiB"));
+    assert!(broken.join(".recording").exists());
+    let dir = fs::read_dir(root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p != &broken)
+        .unwrap();
+    assert!(!dir.join(".recording").exists());
+    assert!(WavReader::open(dir.join("audio-1.wav")).unwrap().duration() > 0);
+}
+
 #[test]
 fn killed_capture_recovers_uncheckpointed_audio_on_restart() {
     use std::{

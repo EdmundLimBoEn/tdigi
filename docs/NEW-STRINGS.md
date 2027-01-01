@@ -59,6 +59,9 @@
 | Cannot locate Downloads / Already recording / Start receive before recording / No active receive plan / Invalid recording frequency | Start errors |
 | Raw IQ is unavailable for audio input / Raw IQ is unavailable for WAV input | Unsupported source |
 | Recording writer panicked / WAV size limit reached | Writer errors |
+| Recording metadata exceeds 8 MiB. / Invalid recording timestamp. / Invalid recording audio list. / Invalid recording audio file. | Interrupted session recovery |
+| Recording requires a UTF-8 WAV path. | CLI WAV recording error |
+| Use a loopback address with a nonzero port. | Desktop settings smoke command |
 
 ## Xiegu G90
 

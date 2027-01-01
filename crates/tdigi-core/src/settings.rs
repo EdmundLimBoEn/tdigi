@@ -888,6 +888,10 @@ impl Settings {
     /// wrapper carries the already-applied config and trusted local decoder path.
     /// This is deliberately distinct from the YAML config loader.
     pub fn load_legacy_desktop(path: &Path) -> Result<Self> {
+        Self::parse_legacy_desktop(path, &config::read_file(path)?)
+    }
+
+    fn parse_legacy_desktop(path: &Path, input: &str) -> Result<Self> {
         #[derive(Deserialize)]
         #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
         enum SliceLayout {
@@ -909,8 +913,7 @@ impl Settings {
             path: Option<PathBuf>,
             decoder_fallback: Option<PathBuf>,
         }
-        let input = config::read_file(path)?;
-        let mut settings = match serde_json::from_str::<SavedReceiver>(&input) {
+        let mut settings = match serde_json::from_str::<SavedReceiver>(input) {
             Ok(mut saved) => {
                 let preset = match (saved.version, saved.slice_layout) {
                     (0, None) => None,
@@ -930,7 +933,7 @@ impl Settings {
                 settings.imported_config = saved.path;
                 settings
             }
-            Err(wrapper_error) => match serde_json::from_str::<Config>(&input) {
+            Err(wrapper_error) => match serde_json::from_str::<Config>(input) {
                 Ok(mut config) => {
                     Self::upgrade_legacy_preset(&mut config, None);
                     Self::from_config(config)
@@ -1727,6 +1730,7 @@ pub struct SettingsFile {
     pub settings: Settings,
     path: PathBuf,
     loaded: Option<String>,
+    legacy: Option<String>,
 }
 
 struct SettingsLock(fs::File);
@@ -1753,9 +1757,7 @@ impl SettingsFile {
         if self.loaded.is_some() {
             Some(DesktopDocument::Yaml)
         } else {
-            // Before the first save only a migrated receiver has a source.
-            self.settings
-                .source
+            self.legacy
                 .as_ref()
                 .map(|_| DesktopDocument::LegacyReceiver)
         }
@@ -1772,9 +1774,10 @@ impl SettingsFile {
         let legacy = path.with_file_name("last-receiver.json");
         if previous != Some(DesktopDocument::Yaml)
             && path.ends_with("config.yaml")
-            && legacy.try_exists()?
+            && let Some(input) = read_optional(&legacy)?
         {
-            file.settings = Settings::load_legacy_desktop(&legacy)?;
+            file.settings = Settings::parse_legacy_desktop(&legacy, &input)?;
+            file.legacy = Some(input);
         } else if previous.is_some() {
             return Err("No settings file to reload".into());
         }
@@ -1816,6 +1819,7 @@ impl SettingsFile {
             settings,
             path: path.into(),
             loaded,
+            legacy: None,
         })
     }
 
@@ -1845,7 +1849,10 @@ impl SettingsFile {
             .truncate(false)
             .open(lock_name)?;
         let _lock = SettingsLock::acquire(lock)?;
-        if read_optional(&self.path)? != self.loaded {
+        if read_optional(&self.path)? != self.loaded
+            || (self.legacy.is_some()
+                && read_optional(&self.path.with_file_name("last-receiver.json"))? != self.legacy)
+        {
             return Err("config changed on disk; reload settings before applying".into());
         }
         let serialized = serde_saphyr::to_string(&candidate)?;
@@ -1868,6 +1875,7 @@ impl SettingsFile {
         // share delete still denies the replace.
         publish_tempfile(temp, &self.path)?;
         self.loaded = Some(serialized);
+        self.legacy = None;
         self.settings = candidate;
         #[cfg(unix)]
         if let Err(error) = before(PersistStep::DirectorySync)
@@ -2425,6 +2433,42 @@ slices: [{name: ft8, mode: FT8, offset_hz: 0, decoder: jt9}]
                 .as_ref(),
             Some(&fallback)
         );
+    }
+
+    #[test]
+    fn first_yaml_save_checks_the_receiver_used_for_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let yaml = dir.path().join("config.yaml");
+        let legacy = dir.path().join("last-receiver.json");
+        let config = config::parse_config(REPLAY_YAML).unwrap();
+        fs::write(&legacy, serde_json::to_vec(&config).unwrap()).unwrap();
+        let mut first = SettingsFile::load_desktop(&yaml, None).unwrap();
+        let mut newer = config;
+        newer.slices[0].offset_hz = 25_000;
+        let updated = serde_json::to_vec(&newer).unwrap();
+        fs::write(&legacy, &updated).unwrap();
+        let mut assert_stale = || {
+            let error = first.save(first.settings.clone()).unwrap_err();
+            assert!(error.to_string().contains("changed on disk"));
+            assert!(!yaml.exists());
+        };
+        assert_stale();
+        assert_eq!(fs::read(&legacy).unwrap(), updated);
+        fs::remove_file(&legacy).unwrap();
+        assert_stale();
+        fs::write(&legacy, &updated).unwrap();
+        let mut reloaded = SettingsFile::load_desktop(&yaml, first.desktop_document()).unwrap();
+        reloaded.save(reloaded.settings.clone()).unwrap();
+        assert_eq!(fs::read(&legacy).unwrap(), updated);
+        fs::remove_file(&legacy).unwrap();
+        reloaded.settings.station.call = "K1ABC".into();
+        reloaded.save(reloaded.settings.clone()).unwrap();
+        let saved = Settings::load(&yaml, true).unwrap();
+        assert_eq!(saved.station.call, "K1ABC");
+        let Some(ReceivePlan::Explicit { slices }) = saved.receive_plan else {
+            panic!("missing migrated slices");
+        };
+        assert_eq!(slices[0].offset_hz, 25_000);
     }
 
     #[test]

@@ -1408,11 +1408,15 @@ fn receive_inner(
                 if raw {
                     return Err("Raw IQ is unavailable for WAV input".into());
                 }
+                let path = args
+                    .wav
+                    .to_str()
+                    .ok_or("Recording requires a UTF-8 WAV path.")?;
                 *recording = Some(Recording::open(
                     &root,
                     args.dial_hz,
                     serde_json::json!({
-                        "type":"wav", "path":args.wav, "start_utc":args.start_utc,
+                        "type":"wav", "path":path, "start_utc":args.start_utc,
                         "dial_hz":args.dial_hz,"depth":args.decoder.depth.unwrap_or_default()
                     }),
                     &[slice],

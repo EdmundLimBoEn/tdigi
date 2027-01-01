@@ -22,6 +22,7 @@ use clap::Parser;
 use controller::{CommandError, Controller, Snapshot, Status};
 use serde::{Deserialize, Serialize};
 use std::{
+    io::{self, Write},
     path::PathBuf,
     sync::Mutex,
     thread,
@@ -69,10 +70,18 @@ struct Args {
     smoke_band_dir: Option<PathBuf>,
     #[arg(long, hide = true)]
     smoke_settings_dir: Option<PathBuf>,
-    #[arg(long, hide = true, requires = "smoke_settings_dir")]
+    #[arg(long, hide = true, requires = "smoke_settings_dir", value_parser = smoke_address)]
     smoke_settings_endpoint: Option<std::net::SocketAddr>,
-    #[arg(long, hide = true, requires = "smoke_settings_dir")]
+    #[arg(long, hide = true, requires = "smoke_settings_dir", value_parser = smoke_address)]
     smoke_settings_source: Option<std::net::SocketAddr>,
+}
+
+fn smoke_address(value: &str) -> Result<std::net::SocketAddr, &'static str> {
+    value
+        .parse::<std::net::SocketAddr>()
+        .ok()
+        .filter(|addr| addr.ip().is_loopback() && addr.port() != 0)
+        .ok_or("Use a loopback address with a nonzero port.")
 }
 
 #[derive(Serialize)]
@@ -1141,17 +1150,17 @@ async fn recording(
     .map_err(|e| e.to_string())?
 }
 
-fn main() {
-    if let Ok(root) = tdigi_core::recording::default_root()
-        && let Err(e) = tdigi_core::recording::recover(&root)
-    {
-        eprintln!("Recording recovery failed: {e}");
-    }
+fn main() -> tdigi_core::Result<()> {
     let args = Args::parse();
     if args.soapy_diagnostics {
         let (report, healthy) = picker::soapy_report();
-        print!("{report}");
+        io::stdout().lock().write_all(report.as_bytes())?;
         std::process::exit(i32::from(!healthy));
+    }
+    if let Ok(root) = tdigi_core::recording::default_root()
+        && let Err(e) = tdigi_core::recording::recover(&root)
+    {
+        let _ = writeln!(io::stderr().lock(), "Recording recovery failed: {e}");
     }
     let verify_replay = args.replay.is_some() && args.smoke_report.is_some();
     let null_audio = args.smoke_listen_dir.is_some();
@@ -1162,15 +1171,8 @@ fn main() {
         .with_replay_verification(verify_replay)
         .with_offline_reporter(smoke_mode);
     if let Some(endpoint) = args.smoke_settings_endpoint {
-        controller
-            .set_loopback_reporter(endpoint)
-            .expect("loopback smoke reporter");
+        controller.set_loopback_reporter(endpoint)?;
     }
-    assert!(
-        args.smoke_settings_source
-            .is_none_or(|addr| addr.ip().is_loopback() && addr.port() != 0),
-        "smoke source must be loopback"
-    );
     let smoke = Smoke {
         replay: args.replay.is_some(),
         report: Mutex::new(args.smoke_report),
@@ -1225,7 +1227,7 @@ fn main() {
             ));
             if args.smoke_compact {
                 app.get_webview_window("main")
-                    .unwrap()
+                    .ok_or("Main window missing")?
                     .set_size(tauri::LogicalSize::new(1024, 680))?;
             }
             let smoke = app.state::<Smoke>();
@@ -1317,8 +1319,7 @@ fn main() {
             smoke_band_state,
             smoke_settings_checkpoint
         ])
-        .build(tauri::generate_context!())
-        .expect("TDIGI desktop runtime")
+        .build(tauri::generate_context!())?
         .run(|app, event| {
             // A native Quit can bypass the window's CloseRequested handler.
             if let tauri::RunEvent::Exit = event
@@ -1327,6 +1328,7 @@ fn main() {
                 tauri::async_runtime::block_on(service.finish_imports());
             }
         });
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1338,6 +1340,21 @@ mod tests {
     fn macos_audio_host() {
         assert_eq!(cpal::default_host().id(), cpal::HostId::CoreAudio);
         let _ = tdigi_core::radio::audio_input::devices();
+    }
+
+    #[test]
+    fn smoke_addresses_are_checked_before_startup() {
+        for flag in ["--smoke-settings-endpoint", "--smoke-settings-source"] {
+            let parse = |address| {
+                Args::try_parse_from(["tdigi-desktop", "--smoke-settings-dir", ".", flag, address])
+            };
+            for address in ["127.0.0.1:0", "192.0.2.1:1234", "[::]:99"] {
+                assert!(parse(address).is_err(), "{flag} {address}");
+            }
+            for address in ["127.0.0.1:1234", "[::1]:99"] {
+                assert!(parse(address).is_ok(), "{flag} {address}");
+            }
+        }
     }
 
     #[test]

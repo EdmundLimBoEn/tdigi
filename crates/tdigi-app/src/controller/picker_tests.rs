@@ -78,6 +78,35 @@ fn ic7760_controller_address_is_rejected_before_probing_devices() {
     assert_eq!(controller.status().config_revision, 0);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn reapplying_replay_compares_native_paths_without_serializing_them() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let temp = tempfile::tempdir().unwrap();
+    let controller = Controller::default();
+    for (suffix, expected_revision) in [(0xff, 1), (0xff, 1), (0xfe, 2)] {
+        let dir = temp.path().join(OsStr::from_bytes(&[suffix]));
+        fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.yaml");
+        fs::write(
+            &config_path,
+            include_str!("../../../../examples/m1-file.yaml"),
+        )
+        .unwrap();
+        let status = controller
+            .select_source(
+                controller.status().config_revision,
+                Selection::File { config_path },
+            )
+            .unwrap();
+        let settings = controller.0.lock().unwrap().settings.clone();
+        controller
+            .apply_settings(status.config_revision, settings)
+            .unwrap();
+        assert_eq!(controller.status().plan_revision, expected_revision);
+    }
+}
+
 #[test]
 fn selected_source_and_band_are_persisted_atomically() {
     let temp = tempfile::tempdir().unwrap();
