@@ -35,11 +35,18 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 const QRZ_UNAVAILABLE: &str = "QRZ unavailable. Try again later.";
 
+fn supervised_options(input: &str) -> Result<tdigi_core::grind::Options, String> {
+    let options: tdigi_core::grind::Options =
+        serde_json::from_str(input).map_err(|_| "Invalid Grind options.".to_string())?;
+    options.validate(false).map_err(|e| e.to_string())?;
+    Ok(options)
+}
+
 #[derive(Parser)]
 #[command(version, about)]
 struct Args {
-    #[arg(long, hide = true)]
-    grind_panel: Option<String>,
+    #[arg(long, hide = true, value_parser = supervised_options)]
+    grind_panel: Option<tdigi_core::grind::Options>,
     #[arg(long)]
     replay: Option<PathBuf>,
     /// Print which SoapySDR library, plugins and receivers this app can see, then exit.
@@ -1191,10 +1198,7 @@ fn main() {
         settings_source: args.smoke_settings_source.map(|addr| addr.to_string()),
     };
     let grind = grind::Service::default();
-    if let Some(input) = args.grind_panel {
-        *grind.initial.lock().unwrap() =
-            Some(serde_json::from_str(&input).expect("Invalid Grind options"));
-    }
+    *grind.initial.lock().unwrap() = args.grind_panel;
     let builder = tauri::Builder::default()
         .manage(grind)
         .manage(controller)
@@ -1347,6 +1351,22 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grind_handoff_enforces_supervised_limits_before_startup() {
+        let parse = |input: &str| Args::try_parse_from(["tdigi-desktop", "--grind-panel", input]);
+        let mut options = tdigi_core::grind::Options::default();
+        let valid = serde_json::to_string(&options).unwrap();
+        assert_eq!(parse(&valid).unwrap().grind_panel.unwrap().max_qsos, 5);
+        options.seconds = 0;
+        let unlimited = serde_json::to_string(&options).unwrap();
+        for input in ["{", "{}", &unlimited] {
+            let Err(error) = parse(input) else {
+                panic!("accepted {input}")
+            };
+            assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+        }
+    }
 
     #[test]
     #[cfg(all(target_os = "macos", feature = "audio-output"))]

@@ -1,6 +1,6 @@
 # Experimental Grind and FT auto-reply
 
-Grind starts off. Open **Grind · Experimental** in the desktop band bar. The initial selection is **Simulator · No radio**. Start explicitly each time. A patched TDIGI jt9 with `--tdigi-tx-wave` support is required. Desktop searches the bundled decoder directory and PATH.
+Grind starts off. Open **Grind · Experimental** in the desktop band bar. The initial selection is **Simulator · No radio**. Check **Enable experimental Grind for this session** before starting. Changing the station, reopening the panel or starting a run clears the checkbox. A patched TDIGI jt9 with `--tdigi-tx-wave` support is required. Desktop searches the bundled decoder directory and PATH.
 
 ## Try a session offline
 
@@ -25,7 +25,7 @@ The CLI opens the local desktop panel with these options. The desktop executable
 * Supervised operation accepts 1–50 contacts and 1–3600 seconds. It needs the running primary receiver and current RF capture. Only enabled, capturing FT slices on the verified transmit dial qualify. There is no automatic retuning. The station uses its configured transmit audio offset.
 * Inspect the proposed message, frequency and period. Choose **Arm and send once** and confirm the licence for each transmission. The local single-use Arm, stop shortcut, receiver, band, watchdog and release checks still apply. A missing check, receiver loss, clock jump, fault or unconfirmed release ends the session. Check the normal TX indicator for release warnings.
 * Confirm presence every three minutes. The panel prompts 45 seconds before expiry. STOP, Escape, window close, the session deadline and missed presence checks interrupt transmission. A separate monotonic timer also stops a send that overruns its planned slot. The conservative duty allowance is 30 seconds per rolling minute within the desktop process. Each accepted FT8 send reserves 15 seconds and each FT4 send reserves eight. Even interrupted reservations remain charged until one minute after their deadline.
-* Live completions use the normal desktop logging path, including any WSJT-X UDP and QRZ output you have enabled. The local award history also receives the validated ADIF contact for future duplicate checks. Simulation never calls either path.
+* Live completions use the normal desktop logging path, including any WSJT-X UDP and QRZ output you have enabled. At session start, Grind checks both award history and the local QSO log when present, including imported contacts. A log read error blocks startup. The local award history also receives the validated ADIF contact for future duplicate checks. Simulation never calls either path.
 
 ## Sequence and retry rules
 

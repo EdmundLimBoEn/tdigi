@@ -24,7 +24,13 @@ export function install(invoke, get) {
       : "Primary dial only. Confirm every send and check in every 3 minutes. Up to 50 QSOs, 3600 seconds and 30 seconds of TX per minute. Uses your normal logging settings.";
     get("grind-start").textContent = sim() ? "Start simulator" : "Start supervised session";
   }
-  fields.source.onchange = describe;
+  function resetOptIn() {
+    fields.experimental.checked = false;
+    get("grind-start").disabled = true;
+  }
+  resetOptIn();
+  fields.experimental.onchange = () => { get("grind-start").disabled = !fields.experimental.checked; };
+  fields.source.onchange = () => { resetOptIn(); describe(); };
   function controls(running) {
     close.disabled = running;
     stop.disabled = !running;
@@ -89,7 +95,9 @@ export function install(invoke, get) {
   retry.onclick = () => confirm("retry");
   form.onsubmit = async event => {
     event.preventDefault();
-    if (starting || current?.running) return;
+    if (starting || current?.running || !fields.experimental.checked) return;
+    const experimental = fields.experimental.checked;
+    resetOptIn();
     starting = true;
     stopping = false;
     error("");
@@ -97,7 +105,7 @@ export function install(invoke, get) {
     try {
       const state = sim() ? {} : await invoke("get_state");
       if (!stopping) {
-        await invoke("grind_start", {simulate: sim(), options: optionsFor(fields),
+        await invoke("grind_start", {experimental, simulate: sim(), options: optionsFor(fields),
           revision: state.configRevision ?? 0, receiver: state.sessionId ?? 0});
         if (stopping) await halt();
       }
@@ -110,6 +118,7 @@ export function install(invoke, get) {
   };
   close.onclick = () => panel.close();
   get("grind-open").onclick = () => {
+    resetOptIn();
     describe();
     panel.showModal();
     void poll();

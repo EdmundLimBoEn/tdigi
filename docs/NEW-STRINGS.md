@@ -1594,3 +1594,5 @@ The command reuses the standard argument parser for missing or invalid values, t
 | `grind.cli` | Experimental Grind · SIM only · STOP with Ctrl-C |
 | `grind.host` | Supervised operation requires tdigi-desktop beside tdigi. |
 | `grind.host_failed` | Supervised desktop session failed. |
+| `grind.invalid_options` | Invalid Grind options. |
+| `grind.opt_in` | Enable experimental Grind for this session |

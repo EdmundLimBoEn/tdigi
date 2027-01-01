@@ -94,10 +94,14 @@ pub fn grind_start(
     app: AppHandle,
     service: State<'_, Service>,
     options: Options,
+    experimental: bool,
     simulate: bool,
     revision: u64,
     receiver: u64,
 ) -> std::result::Result<(), String> {
+    if !experimental {
+        return Err("Enable experimental Grind for this session".into());
+    }
     options.validate(simulate).map_err(|e| e.to_string())?;
     let shared = service.session.clone();
     let mut session = shared.lock().unwrap();

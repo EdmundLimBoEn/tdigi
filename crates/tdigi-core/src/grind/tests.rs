@@ -395,3 +395,34 @@ fn live_scan_waits_for_decoder_after_the_last_rx_sample() {
         "K1ABC · Gave up: not copying us"
     );
 }
+
+#[test]
+fn local_log_excludes_worked_calls_and_tracks_edits_without_creating_a_field_database() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("contacts.sqlite3");
+    let countries = CountryFile::bundled();
+    let choose = || -> Result<bool> {
+        let mut history = History::default();
+        history.read_contacts(&path, &countries)?;
+        let mut seq = Sequencer::new(Options::default(), "K0EDL", "OJ11", history)?;
+        poll(&mut seq, 1, &[row(0, "CQ K1ABC FN42")]);
+        Ok(seq.proposal().is_some())
+    };
+    assert!(choose().unwrap());
+    assert!(!path.exists());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    assert!(choose().is_err());
+    db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE contacts(fields TEXT);")
+        .unwrap();
+    let contact = serde_json::json!({"CALL":"K1ABC","BAND":"20M","MODE":"FT8",
+        "QSO_DATE":"20261231","TIME_ON":"235930","GRIDSQUARE":"FN42"});
+    db.execute("INSERT INTO contacts VALUES (?1)", [contact.to_string()])
+        .unwrap();
+    assert!(!choose().unwrap());
+    db.execute(
+        "UPDATE contacts SET fields=json_set(fields,'$.MODE','MFSK','$.SUBMODE','FT4')",
+        [],
+    )
+    .unwrap();
+    assert!(choose().unwrap());
+}

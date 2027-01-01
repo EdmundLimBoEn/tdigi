@@ -130,6 +130,24 @@ fn watch_session(
     }
 }
 
+fn record_contact(
+    result: std::result::Result<(), crate::controller::CommandError>,
+    remember: impl FnOnce() -> Result<()>,
+) -> Result<Option<String>> {
+    match result {
+        Ok(()) => {
+            remember()?;
+            Ok(None)
+        }
+        // Optional announcements and uploads run after local storage.
+        Err(e) if matches!(e.field, Some("wsjtx_udp" | "qrz")) => {
+            remember()?;
+            Ok(Some(e.message))
+        }
+        Err(e) => Err(e.message.into()),
+    }
+}
+
 fn check_rig(status: &crate::transmit_session::TxStatus, epoch: &str, sending: bool) -> Result<()> {
     if !status.hotkey_ready
         || status.release_unconfirmed
@@ -183,12 +201,12 @@ pub(super) fn run(
         return Err(text::NOT_ENABLED_OR_NO_CALL.into());
     }
     let station = &initial.settings.station;
-    let mut seq = Sequencer::new(
-        options,
-        &station.call,
-        &station.grid,
-        awards.inner.lock().unwrap().grind_history()?,
-    )?;
+    let (mut history, countries) = {
+        let data = awards.inner.lock().unwrap();
+        (data.grind_history()?, data.countries.clone())
+    };
+    history.import_local(&countries)?;
+    let mut seq = Sequencer::new(options, &station.call, &station.grid, history)?;
     let start = Instant::now();
     let utc_start = OffsetDateTime::now_utc();
     shared.lock().unwrap().live = Some(Guard::new(start, options.seconds));
@@ -226,12 +244,10 @@ pub(super) fn run(
                     }
                     if let Some(log) = seq.sent(job.slot, job.plan.hz)? {
                         let result = controller.log_qso(log.clone(), false);
-                        awards.inner.lock().unwrap().log_local(&log)?;
-                        if let Err(error) = result {
-                            if error.field != Some("wsjtx_udp") {
-                                return Err(error.message.into());
-                            }
-                            shared.lock().unwrap().panel.note(error.message);
+                        if let Some(warning) =
+                            record_contact(result, || awards.inner.lock().unwrap().log_local(&log))?
+                        {
+                            shared.lock().unwrap().panel.note(warning);
                         }
                         shared
                             .lock()
@@ -370,6 +386,25 @@ fn current(
 mod tests {
     use super::*;
     use tdigi_core::radio::{interfaces::PttControl, loopback::LoopbackTx};
+
+    #[test]
+    fn local_log_failure_does_not_mark_worked_but_reporting_errors_preserve_credit() {
+        for field in ["qso", "wsjtx_udp", "qrz"] {
+            let mut remembered = false;
+            let error = crate::controller::CommandError::new("Config", "test failure", Some(field));
+            let result = record_contact(Err(error), || {
+                remembered = true;
+                Ok(())
+            });
+            if field == "qso" {
+                assert!(result.is_err());
+                assert!(!remembered);
+            } else {
+                assert_eq!(result.unwrap().as_deref(), Some("test failure"));
+                assert!(remembered);
+            }
+        }
+    }
 
     fn session(now: Instant) -> Session {
         Session {

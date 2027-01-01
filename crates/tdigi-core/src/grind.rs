@@ -160,6 +160,33 @@ pub struct History {
 }
 
 impl History {
+    /// Read the local log at session start, including imports and manual edits.
+    /// A field installation may have only the older award store.
+    pub fn import_local(&mut self, countries: &CountryFile) -> Result<()> {
+        let path = dirs::data_dir()
+            .ok_or("Missing application data directory")?
+            .join("org.tdigi.desktop")
+            .join("contacts.sqlite3");
+        self.read_contacts(&path, countries)
+    }
+
+    fn read_contacts(&mut self, path: &std::path::Path, countries: &CountryFile) -> Result<()> {
+        if !path.try_exists()? {
+            return Ok(());
+        }
+        let db = rusqlite::Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let mut stmt = db.prepare("SELECT fields FROM contacts")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let fields = serde_json::from_str(&row.get::<_, String>(0)?)?;
+            self.import(&adif::to_qso(&fields, countries)?);
+        }
+        Ok(())
+    }
+
     pub fn import(&mut self, qso: &Qso) {
         self.worked.insert(Key {
             call: qso.call.clone(),

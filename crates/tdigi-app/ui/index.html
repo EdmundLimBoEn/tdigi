@@ -166,7 +166,8 @@
           <label>Call CQ when idle<select name="cq"><option value="off">Off</option><option value="auto">Quieter period</option><option value="even">Even</option><option value="odd">Odd</option></select></label>
         </div>
       </details>
-      <button id="grind-start">Start simulator</button>
+      <label class="grind-opt-in"><input type="checkbox" name="experimental" autocomplete="off" required> Enable experimental Grind for this session</label>
+      <button id="grind-start" disabled>Start simulator</button>
     </fieldset>
   </form>
   <pre id="grind-feed" aria-label="Grind activity"></pre>

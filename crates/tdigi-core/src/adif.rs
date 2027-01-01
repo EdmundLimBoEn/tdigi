@@ -220,7 +220,10 @@ fn valid_line_breaks(value: &str, field_type: Option<&str>) -> bool {
     true
 }
 
-fn to_qso(fields: &HashMap<String, String>, countries: &CountryFile) -> crate::Result<Qso> {
+pub(crate) fn to_qso(
+    fields: &HashMap<String, String>,
+    countries: &CountryFile,
+) -> crate::Result<Qso> {
     let required = |name: &str| {
         fields
             .get(name)
