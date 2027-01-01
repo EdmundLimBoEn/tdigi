@@ -15,14 +15,14 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Format {
     Cf32le,
     S16le,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Profile {
     Tuner,
@@ -64,7 +64,7 @@ pub(crate) struct Station {
     pub(crate) _tz: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Slice {
     pub name: String,
@@ -73,7 +73,7 @@ pub struct Slice {
     pub decoder: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Source {
     File {
@@ -152,7 +152,7 @@ pub enum Source {
     },
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ic7760Secondary {
     pub receiver: String,
@@ -162,7 +162,7 @@ pub struct Ic7760Secondary {
 
 /// Driver configuration is redacted from diagnostic Debug output. Driver
 /// settings are persisted as ordinary configuration and must not hold secrets.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(transparent)]
 pub struct DriverSettings(pub serde_json::Value);
 

@@ -258,20 +258,23 @@ jobs:
           if ($diag -ne 0) { throw "portable --soapy-diagnostics exited $diag" }
           $p = Start-Process -FilePath "$root/tdigi-desktop.exe" -WorkingDirectory $root -PassThru -RedirectStandardOutput "$check/launch-stdout.txt" -RedirectStandardError "$check/launch-stderr.txt"
           $env:Path = $buildPath
-          $window = $false
-          for ($i = 0; $i -lt 150; $i++) { Start-Sleep -Milliseconds 100; $p.Refresh(); if ($p.HasExited) { break }; if ($p.MainWindowHandle -ne 0) { $window = $true } }
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-          $bmp.Save("$check/portable-launch.png")
-          $p.Refresh()
-          if ($p.HasExited) {
-            "exited code=$($p.ExitCode) window=$window" | Tee-Object "$check/launch-result.txt"
-            if ($p.ExitCode -ne 0) { throw "portable app exited $($p.ExitCode)" }
-          } else {
-            "running after 15s window=$window title='$($p.MainWindowTitle)'" | Tee-Object "$check/launch-result.txt"
-            Stop-Process -Id $p.Id -Force
+          try {
+            $null = $p.WaitForExit(15000)
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save("$check/portable-launch.png")
+            $p.Refresh()
+            if ($p.HasExited) {
+              "exited code=$($p.ExitCode)" | Tee-Object "$check/launch-result.txt"
+              throw "Portable app exited during startup with code $($p.ExitCode)"
+            }
+            $window = $p.MainWindowHandle -ne 0
+            "running after 15s window=$window title=$($p.MainWindowTitle)" | Tee-Object "$check/launch-result.txt"
+            if (-not $window) { throw 'No native TDIGI window observed in the portable launch' }
+          } finally {
+            if (-not $p.HasExited) { $p.Kill(); $p.WaitForExit() }
           }
       - uses: actions/upload-artifact@v4
         if: always()

@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     fs::{self, File},
-    io::{self, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, RwLock,
@@ -127,7 +127,9 @@ impl Recording {
         raw: bool,
     ) -> Result<Self> {
         fs::create_dir_all(root)?;
-        recover(root)?;
+        if let Err(error) = recover(root) {
+            let _ = writeln!(io::stderr().lock(), "Recording recovery failed: {error}");
+        }
         let now = OffsetDateTime::now_utc();
         let stamp = now.format(format_description!("[year]-[month]-[day] [hour][minute]"))?;
         let base = format!("{stamp} {dial}Hz");
@@ -222,7 +224,7 @@ impl Recording {
 impl Drop for Recording {
     fn drop(&mut self) {
         if let Err(e) = self.stop() {
-            eprintln!("Recording failed: {e}");
+            let _ = writeln!(io::stderr().lock(), "Recording failed: {e}");
         }
     }
 }
@@ -269,54 +271,92 @@ fn wav_header(file: &mut File) -> Result<()> {
 }
 
 pub fn recover(root: &Path) -> Result<()> {
-    if !root.exists() {
+    let entries = match fs::read_dir(root) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    };
+    let mut failure = None;
+    for entry in entries {
+        if let Err(error) = recover_session(entry) {
+            failure.get_or_insert(error);
+        }
+    }
+    failure.map_or(Ok(()), Err)
+}
+
+fn recover_session(entry: io::Result<fs::DirEntry>) -> Result<()> {
+    let entry = entry?;
+    if !entry.file_type()?.is_dir() {
         return Ok(());
     }
-    for entry in fs::read_dir(root)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            continue;
-        }
-        let dir = entry.path();
-        let marker = dir.join(".recording");
-        if !marker.symlink_metadata().is_ok_and(|m| m.is_file()) {
-            continue;
-        }
-        let Ok(lock) = File::options().write(true).open(&marker) else {
-            continue;
-        };
-        if lock.try_lock().is_err() {
-            continue;
-        }
-        let path = dir.join("session.json");
-        if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
-            continue;
-        }
-        let Some(mut meta) = fs::read(&path)
-            .ok()
-            .and_then(|v| serde_json::from_slice::<Value>(&v).ok())
-        else {
-            continue;
-        };
-        if meta["application"] != "TDIGI" || meta["start_utc"].is_null() {
-            continue;
-        }
-        for item in fs::read_dir(&dir)? {
-            let item = item?;
-            let name = item.file_name();
-            let name = name.to_string_lossy();
-            if item.file_type()?.is_file() && name.starts_with("audio-") && name.ends_with(".wav") {
-                wav_header(&mut File::options().write(true).open(item.path())?)?;
-            }
-        }
-        if meta["end_utc"].is_null() {
-            meta["end_utc"] = meta["last_flush_utc"].clone();
-            meta["interrupted"] = json!(true);
-            atomic_json(&path, &meta)?;
-        }
-        drop(lock);
-        fs::remove_file(marker)?;
+    let dir = entry.path();
+    let marker = dir.join(".recording");
+    if !marker.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        return Ok(());
     }
+    let lock = File::options().write(true).open(&marker)?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => return Ok(()),
+        Err(e) => return Err(e.into()),
+    }
+    let path = dir.join("session.json");
+    if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        return Ok(());
+    }
+    // A recording contains the receive profile plus per-slice file names and timestamps.
+    const LIMIT: u64 = 8 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    crate::regular_file::reader(&path)?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("Recording metadata exceeds 8 MiB.".into());
+    }
+    let mut meta: Value = serde_json::from_slice(&bytes)?;
+    if meta["application"] != "TDIGI" {
+        return Ok(());
+    }
+    for key in ["start_utc", "last_flush_utc", "end_utc"] {
+        if key == "end_utc" && meta.get(key) == Some(&Value::Null) {
+            continue;
+        }
+        if !meta[key]
+            .as_str()
+            .is_some_and(|time| OffsetDateTime::parse(time, &Rfc3339).is_ok())
+        {
+            return Err("Invalid recording timestamp.".into());
+        }
+    }
+    if meta["end_utc"].is_null() {
+        // The writer publishes each generated name before appending the first sample.
+        // Never rewrite other WAVs that the operator placed in this directory.
+        let audio = meta["audio"]
+            .as_object()
+            .ok_or("Invalid recording audio list.")?;
+        let names: std::collections::HashSet<_> =
+            audio.values().filter_map(Value::as_str).collect();
+        let mut files = Vec::new();
+        for index in 1..=audio.len() {
+            let name = format!("audio-{index}.wav");
+            if !names.contains(name.as_str()) {
+                return Err("Invalid recording audio list.".into());
+            }
+            let file = dir.join(name);
+            if !file.symlink_metadata()?.is_file() {
+                return Err("Invalid recording audio file.".into());
+            }
+            files.push(file);
+        }
+        for file in files {
+            wav_header(&mut File::options().write(true).open(file)?)?;
+        }
+        meta["end_utc"] = meta["last_flush_utc"].clone();
+        meta["interrupted"] = json!(true);
+        atomic_json(&path, &meta)?;
+    }
+    drop(lock);
+    fs::remove_file(marker)?;
     Ok(())
 }
 
@@ -498,5 +538,89 @@ impl Files {
                 .unwrap_or_default()
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn interrupted(root: &Path, name: &str) -> PathBuf {
+        let dir = root.join(name);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join(".recording"), []).unwrap();
+        fs::write(
+            dir.join("session.json"),
+            json!({
+                "application": "TDIGI", "start_utc": "2026-12-01T01:00:00Z",
+                "last_flush_utc": "2026-12-01T01:00:30Z", "end_utc": null,
+                "audio": {"ft8": "audio-1.wav"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn recovery_preserves_files_when_timestamps_are_corrupt() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = interrupted(root.path(), "interrupted");
+        let path = dir.join("session.json");
+        let original: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let track = dir.join("audio-1.wav");
+        fs::write(&track, b"unfinished").unwrap();
+        for (key, bad) in [
+            ("start_utc", json!(false)),
+            ("last_flush_utc", Value::Null),
+            ("last_flush_utc", json!("invalid")),
+            ("end_utc", json!({})),
+        ] {
+            let mut meta = original.clone();
+            meta[key] = bad;
+            fs::write(&path, meta.to_string()).unwrap();
+            assert!(recover(root.path()).is_err());
+            assert!(dir.join(".recording").exists());
+            assert_eq!(fs::read(&track).unwrap(), b"unfinished");
+            assert_eq!(fs::read_to_string(&path).unwrap(), meta.to_string());
+        }
+    }
+
+    #[test]
+    fn recovery_repairs_only_unfinished_session_tracks_and_retries_failures() {
+        let root = tempfile::tempdir().unwrap();
+        let broken = interrupted(root.path(), "missing-track");
+        let valid = interrupted(root.path(), "interrupted");
+        let copy = valid.join("audio-backup.wav");
+        fs::write(&copy, b"operator copy").unwrap();
+        let mut pcm = vec![0; 44];
+        pcm.extend([1, 0, 2, 0, 3]);
+        let track = valid.join("audio-1.wav");
+        fs::write(&track, &pcm).unwrap();
+        assert!(recover(root.path()).is_err());
+        assert!(broken.join(".recording").exists());
+        assert!(!valid.join(".recording").exists());
+        assert_eq!(fs::read(&copy).unwrap(), b"operator copy");
+        let mut wav = hound::WavReader::open(&track).unwrap();
+        assert_eq!(
+            wav.samples::<i16>()
+                .collect::<hound::Result<Vec<_>>>()
+                .unwrap(),
+            [1, 2]
+        );
+        drop(wav);
+        let meta: Value =
+            serde_json::from_slice(&fs::read(valid.join("session.json")).unwrap()).unwrap();
+        assert_eq!(meta["end_utc"], "2026-12-01T01:00:30Z");
+        assert_eq!(meta["interrupted"], true);
+
+        // A crash between publishing end_utc and removing the marker needs no repair.
+        fs::write(valid.join(".recording"), []).unwrap();
+        fs::write(&track, b"already finalized").unwrap();
+        fs::write(broken.join("audio-1.wav"), pcm).unwrap();
+        recover(root.path()).unwrap();
+        assert_eq!(fs::read(&track).unwrap(), b"already finalized");
+        assert!(!broken.join(".recording").exists());
+        assert!(!valid.join(".recording").exists());
     }
 }

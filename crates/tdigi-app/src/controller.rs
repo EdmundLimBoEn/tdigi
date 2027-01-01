@@ -750,8 +750,6 @@ impl Inner {
         Ok(())
     }
     fn apply(&mut self, plan: Applied) {
-        use tdigi_core::config::Source::WebSdr;
-
         if self.state.phase == Phase::Failed
             && self.state.session_id == 0
             && let Some(error) = &self.state.last_error
@@ -760,20 +758,11 @@ impl Inner {
             self.state.phase = Phase::Idle;
             self.state.last_error = None;
         }
-        let plan_key = |plan: &Applied| {
-            serde_json::json!([
-                plan.config.source,
-                plan.config.slices,
-                plan.config.depth,
-                plan.decoder_fallback
-            ])
-        };
         if self.applied.as_ref().is_none_or(|old| {
-            let password_changed = matches!(
-                (&old.config.source, &plan.config.source),
-                (WebSdr { password: old, .. }, WebSdr { password: new, .. }) if old != new
-            );
-            password_changed || plan_key(old) != plan_key(&plan)
+            old.config.source != plan.config.source
+                || old.config.slices != plan.config.slices
+                || old.config.depth != plan.config.depth
+                || old.decoder_fallback != plan.decoder_fallback
         }) {
             self.state.plan_revision += 1;
         }
@@ -1604,15 +1593,12 @@ impl Controller {
         {
             return Err(settings_error("My Call: invalid amateur callsign"));
         }
-        let previous = serde_json::to_value(&inner.settings).expect("serializable settings");
-        let next = serde_json::to_value(&candidate).expect("serializable settings");
-        let requires_idle = ["working_frequencies", "audio"]
-            .iter()
-            .any(|key| previous[key] != next[key])
-            || inner.settings.decode.depth != candidate.decode.depth
-            || inner.settings.decode.fallback_path != candidate.decode.fallback_path
-            || inner.settings.decode.hidden_modes != candidate.decode.hidden_modes
-            || previous["station"]["iaru_region"] != next["station"]["iaru_region"];
+        let requires_idle = previous.working_frequencies != candidate.working_frequencies
+            || previous.audio != candidate.audio
+            || previous.decode.depth != candidate.decode.depth
+            || previous.decode.fallback_path != candidate.decode.fallback_path
+            || previous.decode.hidden_modes != candidate.decode.hidden_modes
+            || previous.station.iaru_region != candidate.station.iaru_region;
         if requires_idle {
             inner.idle(None)?;
         }

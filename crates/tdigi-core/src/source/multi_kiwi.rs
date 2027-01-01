@@ -24,7 +24,7 @@ use std::{
 const DEFAULT_RATE_HZ: u32 = 12_000;
 
 /// An additional socket. Offsets are relative to this socket's centre.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct KiwiSliceConfig {
     pub url: String,
