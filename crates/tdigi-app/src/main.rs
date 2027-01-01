@@ -261,7 +261,7 @@ fn tx_send(
             .transmit_context(expected_revision, expected_session_id, mode)
             .map_err(|error| error.message.into())
             .and_then(|mut context| {
-                context.cq_period = cq_period;
+                context.period_policy = controller::PeriodPolicy::Operator(cq_period);
                 if matches!(
                     context.settings.transmit.ptt,
                     Some(

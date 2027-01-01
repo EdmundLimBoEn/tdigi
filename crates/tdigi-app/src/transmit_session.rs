@@ -1,6 +1,6 @@
 //! Owns one manually requested desktop transmission at a time.
 use crate::{
-    controller::{TransmitContext, TransmitTarget},
+    controller::{PeriodPolicy, TransmitContext, TransmitTarget},
     transmit_audio::CpalTxSink,
 };
 use serde::Serialize;
@@ -18,7 +18,7 @@ use tdigi_core::{
     Cancel, Result,
     decoder::Mode,
     radio::interfaces::{PttControl, PttProvider},
-    settings::{Settings, TransmitPtt},
+    settings::{Settings, TransmitParity, TransmitPtt},
     transmit::{
         Parity, StandardMessage, WaveEncoder,
         controller::{Controller, UnconfirmedOutput},
@@ -79,13 +79,37 @@ fn stop_warning(output: UnconfirmedOutput) -> &'static str {
 
 struct Request {
     periods: tdigi_core::transmit::periods::TxPeriods,
-    cq_period: Option<Parity>,
+    period_policy: PeriodPolicy,
     settings: Settings,
     target: TransmitTarget,
     message: StandardMessage,
     executable: PathBuf,
     ptt: PttTarget,
     receiver_cancel: Cancel,
+}
+
+const PERIOD_CHANGED: &str = "The station changed periods. Review the reply before sending.";
+
+impl Request {
+    fn transmit_period(&self) -> std::result::Result<Parity, &'static str> {
+        let saved = self.settings.transmit.parity;
+        match self.period_policy {
+            PeriodPolicy::Operator(choice) => self.periods.select(&self.message, choice, saved),
+            PeriodPolicy::Preselected => {
+                let approved = match saved {
+                    TransmitParity::Even => Parity::Even,
+                    TransmitParity::Odd => Parity::Odd,
+                };
+                // Never silently move a previously approved proposal to another slot.
+                if !self.message.as_str().starts_with("CQ ")
+                    && self.periods.select(&self.message, None, saved)? != approved
+                {
+                    return Err(PERIOD_CHANGED);
+                }
+                Ok(approved)
+            }
+        }
+    }
 }
 
 enum PttTarget {
@@ -264,7 +288,7 @@ impl TxSession {
     fn validate_request(&self, context: TransmitContext, text: &str) -> Result<Request> {
         let TransmitContext {
             periods,
-            cq_period,
+            period_policy,
             mut settings,
             target,
             tci,
@@ -328,7 +352,7 @@ impl TxSession {
             .map_err(|_| tdigi_core::transmit::text::INVALID_MESSAGE)?;
         Ok(Request {
             periods,
-            cq_period,
+            period_policy,
             settings,
             target,
             message,
@@ -369,12 +393,7 @@ impl TxSession {
             return Err(tdigi_core::transmit::text::ARM_REQUIRED.into());
         }
         let parity = request
-            .periods
-            .select(
-                &request.message,
-                request.cq_period,
-                request.settings.transmit.parity,
-            )
+            .transmit_period()
             .inspect_err(|error| inner.state = error)?;
         inner.next_id = inner
             .next_id
@@ -830,7 +849,7 @@ mod tests {
         });
         TransmitContext {
             periods: Default::default(),
-            cq_period: None,
+            period_policy: PeriodPolicy::Preselected,
             settings,
             target: TransmitTarget {
                 mode: Mode::Ft8,
@@ -1108,7 +1127,7 @@ mod tests {
                 session.set_hotkey_ready(true);
                 let mut ctx = context();
                 ctx.target.mode = mode;
-                ctx.cq_period = choice;
+                ctx.period_policy = PeriodPolicy::Operator(choice);
                 let utc = now + time::Duration::milliseconds(heard);
                 ctx.periods.observe(mode, utc, Some("K1ABC"));
                 session.arm(&ctx, true, session.stop_epoch()).unwrap();
@@ -1125,6 +1144,65 @@ mod tests {
                 assert_eq!(schedule.slot_utc, now + time::Duration::milliseconds(delay));
                 session.finish(id);
             }
+        }
+    }
+
+    #[test]
+    fn preselected_periods_preserve_approved_cq_and_decline_a_changed_reply() {
+        let utc = time::macros::datetime!(2027-01-01 00:00 UTC);
+        for (policy, message, approved, expected) in [
+            (
+                PeriodPolicy::Preselected,
+                "CQ DX K0EDL OJ11",
+                TransmitParity::Even,
+                Ok(Parity::Even),
+            ),
+            (
+                PeriodPolicy::Operator(None),
+                "CQ DX K0EDL OJ11",
+                TransmitParity::Even,
+                Ok(Parity::Odd),
+            ),
+            (
+                PeriodPolicy::Preselected,
+                "K1ABC K0EDL -10",
+                TransmitParity::Odd,
+                Ok(Parity::Odd),
+            ),
+            (
+                PeriodPolicy::Preselected,
+                "K1ABC K0EDL -10",
+                TransmitParity::Even,
+                Err(PERIOD_CHANGED),
+            ),
+            (
+                PeriodPolicy::Preselected,
+                "W9XYZ K0EDL -10",
+                TransmitParity::Odd,
+                Err(text::NO_OBSERVATION),
+            ),
+        ] {
+            let session = TxSession::default();
+            session.set_hotkey_ready(true);
+            let mut ctx = context();
+            ctx.period_policy = policy;
+            ctx.settings.transmit.parity = approved;
+            ctx.periods
+                .observe(Mode::Ft8, utc - time::Duration::seconds(15), Some("K1ABC"));
+            session.arm(&ctx, true, session.stop_epoch()).unwrap();
+            ctx.periods.observe(Mode::Ft8, utc, Some("K1ABC"));
+            ctx.periods.observe(Mode::Ft8, utc, Some("JA1ABC"));
+            match session.prepare(Ok(ctx), message, session.stop_epoch()) {
+                Ok((id, _, _, period)) => {
+                    assert_eq!(Ok(period), expected);
+                    session.finish(id);
+                }
+                Err(error) => {
+                    assert_eq!(error.to_string(), expected.unwrap_err());
+                    assert_eq!(session.status().state, expected.unwrap_err());
+                }
+            }
+            assert!(!session.status().armed && !session.status().active);
         }
     }
 

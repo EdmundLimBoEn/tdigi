@@ -1033,9 +1033,16 @@ pub struct TransmitTarget {
 }
 
 #[cfg(feature = "audio-output")]
+#[derive(Clone, Copy)]
+pub enum PeriodPolicy {
+    Operator(Option<tdigi_core::transmit::Parity>),
+    Preselected,
+}
+
+#[cfg(feature = "audio-output")]
 pub struct TransmitContext {
     pub periods: tdigi_core::transmit::periods::TxPeriods,
-    pub cq_period: Option<tdigi_core::transmit::Parity>,
+    pub period_policy: PeriodPolicy,
     pub settings: Settings,
     pub target: TransmitTarget,
     pub tci: Option<tdigi_core::radio::tci::Settings>,
@@ -1205,7 +1212,7 @@ impl Controller {
         }
         Ok(TransmitContext {
             periods,
-            cq_period: None,
+            period_policy: PeriodPolicy::Preselected,
             settings: inner.settings.clone(),
             target: TransmitTarget {
                 mode,

@@ -8,7 +8,7 @@
 | Period summary | {count} decode / {count} decodes · {new} new DXCC · {rare} rare · Median {km} km / — |
 | Summary help | New DXCC counts first appearances in the displayed messages. Rarity is unavailable. Median uses known distances only. |
 | Message editing | Prepare reply / CQ period / Auto · quieter / Even / Odd |
-| Transmission declined | Wait for a live decode of this station on the current dial and mode. / Only CQ can use a manual transmit period. |
+| Transmission declined | Wait for a live decode of this station on the current dial and mode. / Only CQ can use a manual transmit period. / The station changed periods. Review the reply before sending. |
 | CLI report | Summarize even and odd FT8 or FT4 periods in the last 500 JSONL rows. / TDIGI receive output captured with `--jsonl`. / Only include decodes on this dial frequency. / Your Maidenhead locator, used for distances. / Enter a valid Maidenhead grid. |
 | CLI transmission | Current receiver's live `--jsonl` file. Required for directed messages. / Override the quieter transmit period for CQ only. |
 
