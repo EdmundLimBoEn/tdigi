@@ -308,10 +308,12 @@ impl Logbook {
     /// VACUUM INTO includes transactions still in the WAL.
     pub fn backup(&self, path: &Path) -> Result<()> {
         let tmp = NamedTempFile::new_in(parent(path))?;
-        self.0.execute(
-            "VACUUM INTO ?",
-            [tmp.path().to_str().ok_or("Invalid backup path.")?],
-        )?;
+        // Unix paths are byte strings. Preserve the exact directory used for the temporary file.
+        #[cfg(unix)]
+        let name = std::os::unix::ffi::OsStrExt::as_bytes(tmp.path().as_os_str());
+        #[cfg(not(unix))]
+        let name = tmp.path().to_str().ok_or("Invalid backup path.")?;
+        self.0.execute("VACUUM INTO CAST(? AS TEXT)", [name])?;
         publish(tmp, path, false)
     }
 

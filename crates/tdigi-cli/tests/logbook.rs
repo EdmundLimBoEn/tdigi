@@ -29,6 +29,28 @@ fn local_contacts_are_shared_offline_and_explicit_adi_destinations_are_atomic() 
     )
     .unwrap();
     let save = ["log-qso", "--settings", "settings.yaml", "qso.json"];
+    assert!(
+        Command::new("mkfifo")
+            .arg(dir.join("blocked"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let rejected = Command::new("timeout")
+        .args([
+            "5",
+            env!("CARGO_BIN_EXE_tdigi"),
+            "log-qso",
+            "--settings",
+            "settings.yaml",
+            "blocked",
+        ])
+        .current_dir(dir)
+        .env("XDG_DATA_HOME", dir)
+        .output()
+        .unwrap();
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("not a regular file"));
     let mut file = save.to_vec();
     file.push("explicit.adi");
     for (mode, expected) in [

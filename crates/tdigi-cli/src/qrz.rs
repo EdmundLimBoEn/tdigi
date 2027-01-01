@@ -1,4 +1,4 @@
-use std::{fs, io::Write, path::PathBuf};
+use std::{io::Write, path::PathBuf};
 use tdigi_core::{
     Result,
     qrz::{self, Outbox},
@@ -77,7 +77,7 @@ pub fn run(command: Command) -> Result<()> {
 
 pub fn log(settings: PathBuf, contact: PathBuf, logbook: Option<PathBuf>) -> Result<()> {
     let settings = Settings::load(&settings, true)?;
-    let mut qso: LoggedQso = serde_json::from_reader(fs::File::open(contact)?)?;
+    let mut qso: LoggedQso = serde_json::from_reader(tdigi_core::regular_file::reader(&contact)?)?;
     if qso.my_call.trim().is_empty() {
         qso.my_call = settings.station.call;
     }
