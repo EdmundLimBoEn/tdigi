@@ -4856,6 +4856,7 @@ dependencies = [
  "libc",
  "log",
  "num-complex",
+ "png",
  "reqwest",
  "roxmltree",
  "rubato",

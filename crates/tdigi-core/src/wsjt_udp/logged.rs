@@ -64,6 +64,7 @@ pub fn adif_mode(mode: Mode) -> (&'static str, Option<&'static str>) {
         Mode::Ft4 => ("MFSK", Some("FT4")),
         Mode::Cw => ("CW", None),
         Mode::Rtty => ("RTTY", None),
+        Mode::Sstv => ("SSTV", None),
         Mode::Psk31 => ("PSK", Some("PSK31")),
         Mode::Olivia => ("OLIVIA", Some("OLIVIA 8/500")),
         Mode::Olivia16 => ("OLIVIA", Some("OLIVIA 16/500")),

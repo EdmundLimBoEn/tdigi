@@ -23,6 +23,7 @@ pub mod slice;
 pub mod slot;
 pub mod source;
 pub mod spectrum;
+pub mod sstv;
 #[cfg(all(test, unix))]
 #[path = "../../test-support/script.rs"]
 mod test_script;

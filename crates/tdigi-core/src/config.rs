@@ -73,6 +73,15 @@ pub struct Slice {
     pub decoder: String,
 }
 
+impl Slice {
+    pub fn sstv_format(&self) -> Option<crate::sstv::Format> {
+        if self.mode != Mode::Sstv {
+            return None;
+        }
+        crate::sstv::Format::parse(self.decoder.strip_prefix("sstv:")?)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Source {
@@ -723,17 +732,24 @@ pub fn validate(config: &Config, live: bool) -> Result<()> {
         return Err("Audio input requires zero offset. Tune on the radio.".into());
     }
     let (rate, center) = config.source.rate_and_center();
-    let upper = validate_slices(&config.slices, rate, center);
+    let upper = checked_slice_frequencies(
+        &config.slices,
+        rate,
+        center,
+        false,
+        config.source.requires_zero_offset(),
+    )
+    .map(drop);
     // Before CAT connects, the whole IQ plan must fit on one common sideband.
     if upper.is_err() && crate::radio::registry::usb_audio::tracks_iq_dial(&config.source) {
-        return checked_slice_frequencies(&config.slices, rate, center, true).map(drop);
+        return checked_slice_frequencies(&config.slices, rate, center, true, false).map(drop);
     }
     upper
 }
 
 pub(crate) fn validate_slices(slices: &[Slice], rate: u32, center: i64) -> Result<()> {
     // Saved plans assume USB. A connected source can report LSB at startup or on a dial change.
-    checked_slice_frequencies(slices, rate, center, false).map(drop)
+    checked_slice_frequencies(slices, rate, center, false, false).map(drop)
 }
 
 pub(crate) fn checked_slice_frequencies(
@@ -741,6 +757,7 @@ pub(crate) fn checked_slice_frequencies(
     rate: u32,
     center: i64,
     lower: bool,
+    audio: bool,
 ) -> Result<Vec<(i64, RfFootprint)>> {
     if slices.is_empty() {
         return Err("at least one receive slice is required".into());
@@ -749,15 +766,25 @@ pub(crate) fn checked_slice_frequencies(
     let mut names = HashSet::new();
     for slice in slices {
         let expected = slice.mode.decoder_name();
-        if slice.decoder != expected || slice.name.trim().is_empty() || !names.insert(&slice.name) {
+        if (slice.decoder != expected && slice.sstv_format().is_none())
+            || slice.name.trim().is_empty()
+            || !names.insert(&slice.name)
+        {
             return Err(
                 "receive slices require unique nonempty names and a matching decoder".into(),
             );
         }
-        validate_passband(rate, slice.offset_hz, lower)?;
         let invalid = "invalid RF center or dial frequency";
         let dial = center.checked_add(slice.offset_hz).ok_or(invalid)?;
-        let (low_hz, high_hz) = if lower {
+        let sstv = slice.mode == Mode::Sstv && !audio;
+        let lower = lower || (sstv && dial == crate::sstv::LSB_HZ);
+        validate_passband(rate, slice.offset_hz, lower)?;
+        let (low_hz, high_hz) = if sstv && dial == crate::sstv::ISS_HZ {
+            if slice.offset_hz.unsigned_abs() + 9000 > u64::from(rate) / 2 {
+                return Err("ISS FM requires 9 kHz on each side of the dial".into());
+            }
+            (dial - 9000, dial + 9000)
+        } else if lower {
             (dial.checked_sub(PASSBAND_HZ).ok_or(invalid)?, dial)
         } else {
             (dial, dial.checked_add(PASSBAND_HZ).ok_or(invalid)?)

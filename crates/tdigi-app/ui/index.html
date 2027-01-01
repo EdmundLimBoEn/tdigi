@@ -101,6 +101,49 @@
 </nav>
 <main>
   <div id="panels" aria-label="Activity">
+    <section id="sstv" aria-label="SSTV" hidden>
+      <header class="ph">
+        <strong>SSTV</strong>
+        <select id="sstv-dial" aria-label="SSTV frequency">
+          <option value="14230000">14.230 MHz USB</option>
+          <option value="14233000">14.233 MHz USB</option>
+          <option value="21340000">21.340 MHz USB</option>
+          <option value="28680000">28.680 MHz USB</option>
+          <option value="7171000">7.171 MHz LSB</option>
+          <option value="145800000">145.800 MHz FM · ISS</option>
+        </select>
+        <select id="sstv-format" aria-label="SSTV mode">
+          <option value="sstv">Auto · VIS</option>
+          <option value="sstv:robot36">Robot36</option>
+          <option value="sstv:scotties1">Scottie S1</option>
+          <option value="sstv:martinm1">Martin M1</option>
+          <option value="sstv:pd120">PD120</option>
+        </select>
+        <button id="sstv-apply">Add slice</button>
+        <button id="sstv-solo" title="Use only SSTV for this receiver plan">SSTV only</button>
+        <button id="sstv-remove">Remove slice</button>
+        <span class="spacer"></span><span id="sstv-status" role="status"></span>
+      </header>
+      <div id="sstv-view">
+        <div id="sstv-raster">
+          <canvas id="sstv-live" aria-label="Received SSTV picture" hidden></canvas>
+          <img id="sstv-opened" alt="Saved SSTV picture" hidden>
+          <p id="sstv-empty">Choose a frequency and add a slice before starting receive.</p>
+        </div>
+        <div id="sstv-details">
+          <div class="sstv-title"><strong id="sstv-mode">Reception</strong><button id="sstv-return" hidden>Back to receive</button></div>
+          <dl>
+            <dt>Started UTC</dt><dd id="sstv-utc">—</dd>
+            <dt>Frequency</dt><dd id="sstv-hz">—</dd>
+            <dt id="sstv-quality">Sync SNR</dt><dd id="sstv-snr">—</dd>
+            <dt>Lines</dt><dd id="sstv-lines">—</dd>
+          </dl>
+          <div class="sstv-title"><strong>Gallery</strong><span id="sstv-count"></span></div>
+          <p id="sstv-error" role="alert"></p>
+          <div id="sstv-list"></div>
+        </div>
+      </div>
+    </section>
     <div class="rows" id="spots" hidden>
       <table class="decode-table" aria-label="DX cluster spots"><thead><tr>
         <th>UTC</th><th>SGT</th><th>Freq (kHz)</th><th>DX call</th><th>Band</th><th>Mode</th><th>DXCC</th><th>Award</th><th>Spotter</th><th>Comment</th>

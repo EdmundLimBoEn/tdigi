@@ -136,7 +136,7 @@ enum M1 {
         after_help = "For IQ file replay with --config, --offset sets the first enabled slice's dial offset in Hz for this run only."
     )]
     Replay(Box<Replay>),
-    /// Decode a recorded mono WAV in complete UTC slots
+    /// Decode a recorded mono WAV (FT8, FT4 or SSTV)
     ReplayWav(Box<replay_wav::ReplayWav>),
     Live(Box<Live>),
     /// List working frequencies for the saved IARU region without starting a receiver
@@ -161,6 +161,12 @@ enum M1 {
 
 #[derive(Args)]
 struct DecoderOptions {
+    /// Save received SSTV PNGs here (default: recording folder or TDIGI Sessions/SSTV)
+    #[arg(long, value_name = "DIR")]
+    sstv_dir: Option<PathBuf>,
+    /// Override SSTV VIS detection, including for headerless audio
+    #[arg(long, value_parser=["robot36","scotties1","martinm1","pd120"],ignore_case=true)]
+    sstv_mode: Option<String>,
     /// Save decodes and receive audio under DIR (default: Downloads/TDIGI Sessions)
     #[arg(long, value_name = "DIR", num_args = 0..=1)]
     record: Option<Option<PathBuf>>,
@@ -445,6 +451,7 @@ enum DirectMode {
     Ft4,
     Cw,
     Rtty,
+    Sstv,
     Psk31,
     Olivia,
     Olivia16,
@@ -462,6 +469,7 @@ impl DirectMode {
             Self::Ft4 => ("ft4", Mode::Ft4),
             Self::Cw => ("cw", Mode::Cw),
             Self::Rtty => ("rtty", Mode::Rtty),
+            Self::Sstv => ("sstv", Mode::Sstv),
             Self::Psk31 => ("psk31", Mode::Psk31),
             Self::Olivia => ("olivia", Mode::Olivia),
             Self::Olivia16 => ("olivia16", Mode::Olivia16),
@@ -491,6 +499,7 @@ enum ModeArg {
     Olivia,
     Olivia16,
     Rtty,
+    Sstv,
     Cw,
     Psk31,
 }
@@ -513,6 +522,7 @@ impl From<ModeArg> for Mode {
             ModeArg::Olivia => Self::Olivia,
             ModeArg::Olivia16 => Self::Olivia16,
             ModeArg::Rtty => Self::Rtty,
+            ModeArg::Sstv => Self::Sstv,
             ModeArg::Cw => Self::Cw,
             ModeArg::Psk31 => Self::Psk31,
         }
@@ -1356,6 +1366,8 @@ fn receive_inner(
         .clone()
         .map(|path| path.map_or_else(default_root, Ok))
         .transpose()?;
+    let sstv_mode = decoder.sstv_mode.clone();
+    let sstv_dir = decoder.sstv_dir.clone();
     let raw = decoder.record_iq;
     let own_grid = decoder.own_grid.clone();
     let udp = decoder.wsjtx.config()?;
@@ -1401,7 +1413,8 @@ fn receive_inner(
     let dx_calls = decoder.dx_call.clone();
     let (mut config, live, show_plan) = match command {
         M1::ReplayWav(args) => {
-            let slice = args.slice();
+            let mut slice = args.slice();
+            configure_sstv(std::slice::from_mut(&mut slice), sstv_mode.as_deref())?;
             let labels = receiver_status::Labels::new(std::slice::from_ref(&slice), show_receiver);
             let session = args.session(console, &cancel, slice.clone())?;
             if let Some(root) = root {
@@ -1425,6 +1438,7 @@ fn receive_inner(
                 &cancel,
                 "CAT",
                 SessionOutput {
+                    sstv_dir: sstv_dir.or_else(|| recording.as_ref().map(|r| r.directory.clone())),
                     console,
                     udp,
                     group_text,
@@ -1710,6 +1724,7 @@ fn receive_inner(
         }
     };
 
+    configure_sstv(&mut config.slices, sstv_mode.as_deref())?;
     validate(&config, live)?;
     if let Some(offset) = replay_offset {
         let Source::File { rate, freq_hz, .. } = config.source else {
@@ -1763,6 +1778,8 @@ fn receive_inner(
         let output = wsjtx::start(udp, live);
         let mut decoded = DecodeOutput::new(console);
         let mut spectrum = SpectrumSummary::new(show_spectrum, source.plans().len());
+        let mut images = Ok(());
+        let sstv_dir = sstv_dir.or_else(|| recording.as_ref().map(|r| r.directory.clone()));
         let result = source.run(&cancel, 1, &jt9, config.depth, |event| match event {
             MultiKiwiEvent::Status(mut status) => {
                 if show_status {
@@ -1776,6 +1793,12 @@ fn receive_inner(
             }
             MultiKiwiEvent::ReceiverEnded { id } => output.end_receiver(id),
             MultiKiwiEvent::Session(event) => {
+                if images.is_ok() {
+                    images = save_sstv(&event, sstv_dir.as_deref(), console);
+                    if images.is_err() {
+                        cancel.cancel();
+                    }
+                }
                 output.on_event(&event);
                 if let Some((record, epoch)) = console.diagnostics(|out| {
                     slice_status::handle(&event, show_status, true, &labels, out)
@@ -1791,7 +1814,9 @@ fn receive_inner(
             MultiKiwiEvent::Spectrum { id, info, bins } => spectrum.observe(id, info, Some(&bins)),
         });
         spectrum.report(console);
-        let stats = decoded.finish(wsjtx::finish(output, result))?;
+        let stats = decoded.finish(wsjtx::finish(output, result));
+        images?;
+        let stats = stats?;
         if show_status {
             console.final_lines(|out| {
                 slice_status::delivery_warnings(&stats, true, &labels, &mut *out);
@@ -1867,6 +1892,7 @@ fn receive_inner(
         &cancel,
         cat,
         SessionOutput {
+            sstv_dir: sstv_dir.or_else(|| recording.as_ref().map(|r| r.directory.clone())),
             console,
             udp,
             live,
@@ -1881,7 +1907,44 @@ fn receive_inner(
     )
 }
 
+fn configure_sstv(slices: &mut [Slice], manual: Option<&str>) -> Result<()> {
+    if let Some(name) = manual {
+        if !slices.iter().any(|s| s.mode == Mode::Sstv) {
+            return Err("--sstv-mode requires an SSTV slice".into());
+        }
+        for slice in slices.iter_mut().filter(|s| s.mode == Mode::Sstv) {
+            slice.decoder = format!("sstv:{name}");
+        }
+    }
+    Ok(())
+}
+
+fn save_sstv(
+    event: &tdigi_core::session::SessionEvent,
+    dir: Option<&Path>,
+    console: &Console,
+) -> Result<()> {
+    if let tdigi_core::session::SessionEvent::Sstv(scan) = event
+        && scan.complete.is_some()
+    {
+        let directory = dir
+            .map(Path::to_owned)
+            .map_or_else(tdigi_core::sstv::directory, Ok)?;
+        let path = tdigi_core::sstv::save(scan, &directory)?;
+        diagnostic!(
+            console,
+            "SSTV {} {} Hz {} dB · {}",
+            scan.format.label(),
+            scan.dial_hz,
+            scan.snr_db,
+            path.display()
+        );
+    }
+    Ok(())
+}
+
 struct SessionOutput<'a> {
+    sstv_dir: Option<PathBuf>,
     console: &'a Console,
     udp: Option<tdigi_core::wsjt_udp::broadcast::Config>,
     live: bool,
@@ -1901,6 +1964,7 @@ fn run_session(
     output: SessionOutput<'_>,
 ) -> Result<()> {
     let SessionOutput {
+        sstv_dir,
         console,
         udp,
         live,
@@ -1935,6 +1999,8 @@ fn run_session(
                     None
                 },
                 |event| {
+                    save_sstv(event, sstv_dir.as_deref(), console)
+                        .map_err(std::io::Error::other)?;
                     output.on_event(event);
                     if let SessionEvent::BandRetuned(outcome) = event {
                         diagnostic!(console, "{cat}: {} Hz", outcome.info.rf_center_hz);

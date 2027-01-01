@@ -1,0 +1,12 @@
+# Receive only. Set the endpoint and HF receiver profile for your SDR.
+swl: true
+source:
+  type: rtl_tcp
+  endpoint: 127.0.0.1:1234
+  rate: 240000
+  freq_hz: 14160000
+  receiver_profile: direct_q
+  gain: auto
+slices:
+  - {name: rtty, mode: RTTY, offset_hz: -77000, decoder: rtty}
+  - {name: sstv, mode: SSTV, offset_hz: 70000, decoder: sstv}

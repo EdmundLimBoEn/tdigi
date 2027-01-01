@@ -43,6 +43,7 @@ pub(super) struct ReplayWav {
 enum WavMode {
     Ft8,
     Ft4,
+    Sstv,
 }
 
 impl ReplayWav {
@@ -50,6 +51,7 @@ impl ReplayWav {
         match self.mode {
             WavMode::Ft8 => DirectMode::Ft8,
             WavMode::Ft4 => DirectMode::Ft4,
+            WavMode::Sstv => DirectMode::Sstv,
         }
         .slice(0)
     }
@@ -79,7 +81,11 @@ impl ReplayWav {
         // A partial slot can end between two 12 kHz frames. Discard it at
         // the recording rate so rounding cannot shorten the final full slot.
         let origin = start.unix_timestamp_nanos();
-        let delay = (-origin).rem_euclid(mode.period_nanos());
+        let delay = if mode.period_nanos() == 0 {
+            0
+        } else {
+            (-origin).rem_euclid(mode.period_nanos())
+        };
         let frames = u128::try_from(delay)? * u128::from(rate);
         audio.skip = usize::try_from(frames.div_ceil(1_000_000_000))?;
         let first_slot = OffsetDateTime::from_unix_timestamp_nanos(origin + delay)

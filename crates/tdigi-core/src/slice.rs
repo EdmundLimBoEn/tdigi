@@ -57,6 +57,7 @@ pub struct UsbSlice {
     start_fraction: u64,
     skip: usize,
     finished: bool,
+    fm_previous: Option<Complex32>,
 }
 
 impl UsbSlice {
@@ -65,14 +66,39 @@ impl UsbSlice {
     }
 
     pub(crate) fn for_sideband(rate_hz: u32, offset_hz: i64, lower: bool) -> Result<Self> {
+        Self::build(rate_hz, offset_hz, lower, false)
+    }
+
+    pub(crate) fn for_receive(
+        rate: u32,
+        offset: i64,
+        lower: bool,
+        mode: crate::decoder::Mode,
+        dial: i64,
+        audio: bool,
+    ) -> Result<Self> {
+        let sstv = mode == crate::decoder::Mode::Sstv && !audio;
+        Self::build(
+            rate,
+            offset,
+            lower || (sstv && dial == crate::sstv::LSB_HZ),
+            sstv && dial == crate::sstv::ISS_HZ,
+        )
+    }
+
+    fn build(rate_hz: u32, offset_hz: i64, lower: bool, fm: bool) -> Result<Self> {
         validate_passband(rate_hz, offset_hz, lower)?;
         let resampler = FftFixedInOut::<f32>::new(
             rate_hz as usize,
-            AUDIO_RATE_HZ as usize,
+            if fm { 24000 } else { AUDIO_RATE_HZ as usize },
             rate_hz as usize / 50,
             2,
         )?;
-        let skip = resampler.output_delay() + FIR_DELAY;
+        let skip = if fm {
+            resampler.output_delay() / 2
+        } else {
+            resampler.output_delay() + FIR_DELAY
+        };
         let input = resampler.input_buffer_allocate(true);
         let output = resampler.output_buffer_allocate(true);
         let history = std::array::from_fn(|_| vec![0.0; FIR_LEN - 1 + output[0].len()]);
@@ -102,6 +128,7 @@ impl UsbSlice {
             start_fraction: 0,
             skip,
             finished: false,
+            fm_previous: fm.then(Complex32::default),
         })
     }
 
@@ -210,7 +237,23 @@ impl UsbSlice {
         self.filled = 0;
         let limit = self.audio_limit()?;
 
-        self.filter_usb(written);
+        // Keep the full narrow FM channel through rate conversion. Only
+        // decimate to the decoder clock after the phase discriminator.
+        let written = if let Some(previous) = &mut self.fm_previous {
+            for i in 0..written / 2 {
+                let mut audio = 0.;
+                for k in [2 * i, 2 * i + 1] {
+                    let z = Complex32::new(self.output[0][k], self.output[1][k]);
+                    audio += (z * previous.conj()).arg();
+                    *previous = z;
+                }
+                self.output[0][i] = audio * 0.5;
+            }
+            written / 2
+        } else {
+            self.filter_usb(written);
+            written
+        };
         for &real in &self.output[0][..written] {
             if self.skip > 0 {
                 self.skip -= 1;

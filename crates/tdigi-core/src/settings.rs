@@ -1376,6 +1376,7 @@ impl Settings {
                         Mode::Ft4 => ("ft4", "jt9"),
                         Mode::Cw => ("cw", "cw"),
                         Mode::Rtty => ("rtty", "rtty"),
+                        Mode::Sstv => ("sstv", "sstv"),
                         Mode::Psk31 => ("psk31", "psk31"),
                         Mode::Olivia => ("olivia", "olivia"),
                         Mode::Olivia16 => ("olivia16", "olivia"),

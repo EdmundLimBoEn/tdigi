@@ -90,7 +90,7 @@ impl SessionProgress {
                 m.period_nanos() == 0
             }),
             (&self.text_events_dropped, |m: Mode| {
-                m.period_nanos() == 0 && m != Mode::Cw
+                m.period_nanos() == 0 && !matches!(m, Mode::Cw | Mode::Sstv)
             }),
         ] {
             let mut counters = counters.lock().unwrap();
@@ -256,6 +256,7 @@ pub struct RfContext {
 /// Session-scoped event bus. Slice names are unique within this source session.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionEvent {
+    Sstv(Box<crate::sstv::Scan>),
     Decode(ReceiveRecord),
     DecodeInEpoch {
         context: RfContext,
@@ -434,6 +435,28 @@ impl LiveDelivery {
                             break;
                         }
                     }
+                }
+            }
+            DeliveryItem::Event(SessionEvent::Sstv(scan)) => {
+                // A completed picture carries all its pixels even if a slow
+                // live consumer missed preview rows.
+                let limit = if scan.complete.is_some() { 2 } else { 32 };
+                let mut indices = pending
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, item)| match item {
+                        DeliveryItem::Event(SessionEvent::Sstv(old))
+                            if old.slice == scan.slice
+                                && old.complete.is_some() == scan.complete.is_some() =>
+                        {
+                            Some(i)
+                        }
+                        _ => None,
+                    });
+                if let Some(i) = indices.next()
+                    && indices.count() + 1 >= limit
+                {
+                    pending.remove(i);
                 }
             }
             DeliveryItem::Event(SessionEvent::Diagnostic(_)) => {
@@ -619,13 +642,22 @@ struct AudioWork {
 const AUDIO_QUEUE_CAPACITY: usize = 8;
 
 enum ContinuousReceiver {
+    Sstv(Box<crate::sstv::Decoder>),
     Cw(Box<CwDecoder>),
     Text(Box<TextDecoder>),
 }
 
 impl ContinuousReceiver {
-    fn new(mode: Mode, anchor: time::OffsetDateTime) -> Result<Self> {
-        if mode == Mode::Cw {
+    fn new(
+        mode: Mode,
+        anchor: time::OffsetDateTime,
+        manual: Option<crate::sstv::Format>,
+    ) -> Result<Self> {
+        if mode == Mode::Sstv {
+            Ok(Self::Sstv(Box::new(crate::sstv::Decoder::new(
+                anchor, manual,
+            ))))
+        } else if mode == Mode::Cw {
             Ok(Self::Cw(Box::new(CwDecoder::new(anchor))))
         } else {
             Ok(Self::Text(Box::new(TextDecoder::new(mode, anchor)?)))
@@ -637,10 +669,10 @@ fn continuous_worker(
     queue: &Queue,
     cancel: &Cancel,
     tx: &EventSender<'_>,
-    identity: (String, Mode, i64),
+    identity: (String, Mode, i64, Option<crate::sstv::Format>),
     live: bool,
 ) -> Result<()> {
-    let (slice, mode, dial_hz) = identity;
+    let (slice, mode, dial_hz, manual) = identity;
     let provenance = if live {
         Provenance::Live
     } else {
@@ -684,11 +716,20 @@ fn continuous_worker(
                     + time::Duration::nanoseconds(
                         (i128::from(origin) * 1_000_000_000 / i128::from(block.rate_hz)) as i64,
                     );
-                receiver = Some(ContinuousReceiver::new(mode, utc)?);
+                receiver = Some(ContinuousReceiver::new(mode, utc, manual)?);
             }
             previous = Some((source_segment, block.first_index + block.mono.len() as u64));
             block.first_index -= origin;
             match receiver.as_mut().unwrap() {
+                ContinuousReceiver::Sstv(decoder) => {
+                    let mut result = Ok(());
+                    decoder.push(&block.mono, &slice, dial_hz, |scan| {
+                        if !scan.rows.is_empty() {
+                            result = tx.send(SessionEvent::Sstv(Box::new(scan)));
+                        }
+                    });
+                    result?;
+                }
                 ContinuousReceiver::Cw(decoder) => {
                     let mut events = decoder.push(block)?;
                     if replay_eof && !cancel.is_cancelled() {
@@ -804,7 +845,14 @@ impl SliceCapture {
         if self.paused.is_some() {
             return Ok(());
         }
-        self.slice = UsbSlice::for_sideband(info.rate_hz, self.offset_hz, lower)?;
+        self.slice = UsbSlice::for_receive(
+            info.rate_hz,
+            self.offset_hz,
+            lower,
+            self.mode,
+            self.dial_hz,
+            is_audio,
+        )?;
         self.capture_decoder =
             CaptureDecoder::new(self.mode, info.start_utc, &mut self.slice, is_audio)?;
         Ok(())
@@ -1138,12 +1186,19 @@ impl Session {
         cancel: &Cancel,
     ) -> Result<Vec<(SliceCapture, Option<SlotBackend>)>> {
         let frequencies =
-            checked_slice_frequencies(slices, info.rate_hz, info.rf_center_hz, lower)?;
+            checked_slice_frequencies(slices, info.rate_hz, info.rf_center_hz, lower, is_audio)?;
         slices
             .iter()
             .zip(frequencies)
             .map(|(config, (dial, footprint))| {
-                let mut slice = UsbSlice::for_sideband(info.rate_hz, config.offset_hz, lower)?;
+                let mut slice = UsbSlice::for_receive(
+                    info.rate_hz,
+                    config.offset_hz,
+                    lower,
+                    config.mode,
+                    dial,
+                    is_audio,
+                )?;
                 Ok((
                     SliceCapture {
                         origin: info.start_utc,
@@ -1251,7 +1306,8 @@ impl Session {
                     consume(record)
                 }
                 SessionEvent::Diagnostic(message) => diagnostic(message),
-                SessionEvent::SliceState(_)
+                SessionEvent::Sstv(_)
+                | SessionEvent::SliceState(_)
                 | SessionEvent::VfoState(_)
                 | SessionEvent::BandRetuned(_)
                 | SessionEvent::BandRetuneRejected(_) => {}
@@ -1514,7 +1570,15 @@ impl Session {
         };
         let identities: Vec<_> = slices
             .iter()
-            .map(|slice| (slice.name.clone(), slice.mode, slice.dial_hz))
+            .zip(configs)
+            .map(|(slice, config)| {
+                (
+                    slice.name.clone(),
+                    slice.mode,
+                    slice.dial_hz,
+                    config.sstv_format(),
+                )
+            })
             .collect();
         let footprints: Vec<_> = slices.iter().map(|slice| slice.footprint).collect();
         let queues: Vec<_> = (0..slices.len())
@@ -1526,7 +1590,7 @@ impl Session {
                 .into_iter()
                 .zip(&queues)
                 .zip(identities)
-                .map(|((decoder, queue), (slice, mode, dial_hz))| {
+                .map(|((decoder, queue), (slice, mode, dial_hz,manual))| {
                     let tx = capture_tx.clone();
                     #[cfg(test)]
                     let gate = decoder.is_none().then(|| continuous_gate.take()).flatten();
@@ -1535,7 +1599,7 @@ impl Session {
                         let Some(mut decoder) = decoder else {
                             #[cfg(test)]
                             if let Some(gate) = gate { gate.wait()?; }
-                            return continuous_worker(queue, cancel, &tx, (slice, mode, dial_hz), live);
+                            return continuous_worker(queue, cancel, &tx, (slice, mode, dial_hz,manual), live);
                         };
                         let result = (|| {
                             let mut last_segment = None;

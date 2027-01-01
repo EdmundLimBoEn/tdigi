@@ -1272,6 +1272,11 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            controller::sstv::configure_sstv,
+            controller::sstv::sstv_preview,
+            controller::sstv::sstv_gallery,
+            controller::sstv::sstv_open,
+            controller::sstv::sstv_delete,
             awards::lookup_awards,
             awards::get_spots,
             awards::import_adif,
