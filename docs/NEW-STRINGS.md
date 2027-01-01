@@ -1547,3 +1547,52 @@ The command reuses the standard argument parser for missing or invalid values, t
 | `contact.received` | Report received |
 | `contact.log` | Log QSO |
 | `contact.error` | Could not log contact. |
+
+## Experimental Grind and FT auto-reply
+
+| Key | English |
+| --- | --- |
+| `grind.open` | Grind · Experimental |
+| `grind.states` | Off · SIM · Running · LIVE · Supervised |
+| `grind.station` | Station · Simulator · No radio · Live radio · Arm every message |
+| `grind.sim_help` | 20 m FT8 and 40 m FT4 · Accelerated slots. Zero removes a limit. SIM contacts stay in this session. |
+| `grind.live_help` | Primary dial only. Confirm every send and check in every 3 minutes. Up to 50 QSOs, 3600 seconds and 30 seconds of TX per minute. Uses your normal logging settings. |
+| `grind.activity` | Activity · Hunt CQ + reply · Auto-reply only |
+| `grind.slices` | Enabled slices · FT8 + FT4 · FT8 · FT4 |
+| `grind.limits` | QSO limit · Time limit (seconds) |
+| `grind.retries` | Retries and idle CQ · Repeated replies · Slots without progress · Cooldown (minutes) |
+| `grind.idle` | Call CQ when idle · Off · Quieter period · Even · Odd |
+| `grind.controls` | Start simulator · Start supervised session · STOP · Close |
+| `grind.counter` | {count} QSOs · {rate}/h · {attempts} attempts · {success}% |
+| `grind.arm` | {message} · {mode} · {dial} Hz + {offset} Hz · {period} · Arm and send once |
+| `grind.present` | I’m here · Continue for 3 minutes |
+| `grind.retry` | Clear cooldown · {call} |
+| `grind.activity_feed` | Grind activity |
+| `grind.rx` | RX {mode} {offset} Hz · {message} |
+| `grind.tx` | TX {mode} {period} {offset} Hz · {message} |
+| `grind.log` | Logged locally · {call} |
+| `grind.sim_log` | SIM logged · {call} {mode} {sent} {received} |
+| `grind.give_up` | {call} · Gave up: not copying us |
+| `grind.busy` | {call} · Working another station |
+| `grind.stop` | Stopped · {reason} |
+| `grind.limit` | Session limit reached |
+| `grind.settings_error` | Choose an FT mode and positive retry and cooldown limits. |
+| `grind.caps_error` | Supervised sessions require 1–50 QSOs and 1–3600 seconds. |
+| `grind.grid_error` | Set a valid station grid. |
+| `grind.slot_error` | Too close to the slot. Arm again for the next one. |
+| `grind.duty_error` | Duty limit reached. Wait before arming again. |
+| `grind.expired` | Operator check or time limit expired. |
+| `grind.stale` | Confirmation expired. Check the current message. |
+| `grind.clock` | UTC clock changed. |
+| `grind.unavailable` | Supervised TX unavailable. |
+| `grind.active` | Grind is already running. |
+| `grind.slice_error` | Active slice was lost. |
+| `grind.rig_error` | Loopback rig fault. |
+| `grind.decode_error` | Loopback could not decode the transmitted FT message. |
+| `grind.empty` | No simulated stations decoded. |
+| `grind.exhausted` | Simulator calls exhausted. |
+| `grind.cli` | Experimental Grind · SIM only · STOP with Ctrl-C |
+| `grind.host` | Supervised operation requires tdigi-desktop beside tdigi. |
+| `grind.host_failed` | Supervised desktop session failed. |
+| `grind.invalid_options` | Invalid Grind options. |
+| `grind.opt_in` | Enable experimental Grind for this session |

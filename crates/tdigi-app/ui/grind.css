@@ -1,0 +1,18 @@
+#grind header { position:sticky;top:-20px;z-index:1;padding:14px 0;background:var(--bg1); }
+#grind header div:first-child { margin-right:auto; }
+#grind-title { font-size:17px; }
+#grind-state,#grind-totals,#grind-feed { font:13px/1.65 var(--mono); }
+#grind-state { color:var(--focus); }
+#grind-stop { padding:12px 27px;font-size:16px;font-weight:800; }
+#grind-stop:enabled { background:var(--focus);color:var(--bg); }
+#grind-stop:enabled:hover { background:var(--dxfg); }
+#grind-start,#grind-presence,#grind-arm,#grind-retry { width:100%;margin-top:12px;padding:12px; }
+#grind-start:enabled,#grind-arm:enabled { background:var(--dxbg);color:var(--dxfg); }
+#grind-arm { white-space:pre-line;font:14px/1.6 var(--mono); }
+#grind-error,#grind-presence { color:var(--focus);font-weight:650; }
+#grind .fields { gap:0 14px; }
+#grind details { margin-top:16px; }
+#grind-feed { white-space:pre-wrap;max-height:40vh;overflow:auto; }
+#grind-feed:not(:empty) { padding:12px;background:var(--bg);border-left:2px solid var(--focus); }
+#grind .grind-opt-in { display:flex;align-items:center;gap:9px;cursor:pointer; }
+#grind .grind-opt-in input { width:auto;margin:0; }

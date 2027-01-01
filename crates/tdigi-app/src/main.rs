@@ -5,6 +5,7 @@ mod audio;
 mod awards;
 mod controller;
 mod discovery;
+mod grind;
 mod picker;
 #[cfg(any(test, target_os = "linux"))]
 mod pinch;
@@ -34,9 +35,18 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 const QRZ_UNAVAILABLE: &str = "QRZ unavailable. Try again later.";
 
+fn supervised_options(input: &str) -> Result<tdigi_core::grind::Options, String> {
+    let options: tdigi_core::grind::Options =
+        serde_json::from_str(input).map_err(|_| "Invalid Grind options.".to_string())?;
+    options.validate(false).map_err(|e| e.to_string())?;
+    Ok(options)
+}
+
 #[derive(Parser)]
 #[command(version, about)]
 struct Args {
+    #[arg(long, hide = true, value_parser = supervised_options)]
+    grind_panel: Option<tdigi_core::grind::Options>,
     #[arg(long)]
     replay: Option<PathBuf>,
     /// Print which SoapySDR library, plugins and receivers this app can see, then exit.
@@ -1187,7 +1197,10 @@ fn main() {
         settings_dir: args.smoke_settings_dir,
         settings_source: args.smoke_settings_source.map(|addr| addr.to_string()),
     };
+    let grind = grind::Service::default();
+    *grind.initial.lock().unwrap() = args.grind_panel;
     let builder = tauri::Builder::default()
+        .manage(grind)
         .manage(controller)
         .manage(smoke)
         .manage(qrz_state::QrzService::default());
@@ -1263,6 +1276,7 @@ fn main() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                window.state::<grind::Service>().stop();
                 let app = window.app_handle().clone();
                 let controller = app.state::<Controller>().inner().clone();
                 let _ = with_tx_quiesced(&app, || {
@@ -1272,6 +1286,11 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            grind::grind_initial,
+            grind::grind_status,
+            grind::grind_start,
+            grind::grind_stop,
+            grind::grind_confirm,
             awards::lookup_awards,
             awards::get_spots,
             awards::import_adif,
@@ -1332,6 +1351,22 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grind_handoff_enforces_supervised_limits_before_startup() {
+        let parse = |input: &str| Args::try_parse_from(["tdigi-desktop", "--grind-panel", input]);
+        let mut options = tdigi_core::grind::Options::default();
+        let valid = serde_json::to_string(&options).unwrap();
+        assert_eq!(parse(&valid).unwrap().grind_panel.unwrap().max_qsos, 5);
+        options.seconds = 0;
+        let unlimited = serde_json::to_string(&options).unwrap();
+        for input in ["{", "{}", &unlimited] {
+            let Err(error) = parse(input) else {
+                panic!("accepted {input}")
+            };
+            assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+        }
+    }
 
     #[test]
     #[cfg(all(target_os = "macos", feature = "audio-output"))]

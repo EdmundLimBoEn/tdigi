@@ -84,6 +84,28 @@ impl AwardData {
         Ok(result)
     }
 
+    #[cfg(feature = "audio-output")]
+    pub fn grind_history(&self) -> tdigi_core::Result<tdigi_core::grind::History> {
+        let mut history = tdigi_core::grind::History::default();
+        for qso in self.store.as_ref().ok_or(STORE_ERROR)?.qsos() {
+            history.import(qso);
+        }
+        Ok(history)
+    }
+
+    #[cfg(feature = "audio-output")]
+    pub fn log_local(
+        &mut self,
+        qso: &tdigi_core::wsjt_udp::logged::LoggedQso,
+    ) -> tdigi_core::Result<()> {
+        qso.validate()?;
+        self.merge_adif(adif::parse(
+            &qso.adif(env!("CARGO_PKG_VERSION")),
+            &self.countries,
+        )?)?;
+        Ok(())
+    }
+
     fn merge_adif(&mut self, qsos: Vec<Qso>) -> tdigi_core::Result<usize> {
         self.update_store(|store, path| store.merge_and_save(path, qsos))
     }

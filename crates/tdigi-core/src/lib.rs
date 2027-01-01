@@ -10,6 +10,7 @@ pub mod decoder;
 mod decoder_process;
 pub mod dx_info;
 pub mod dxcc;
+pub mod grind;
 pub mod js8;
 pub mod listen;
 pub mod qrz;
