@@ -1,5 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod logbook;
 mod output;
 mod qrz;
 
@@ -77,12 +78,15 @@ enum Command {
         #[command(subcommand)]
         command: qrz::Command,
     },
-    /// Append a completed LoggedQso JSON contact to a local ADIF log.
+    /// Manage the local QSO log shared with TDIGI desktop.
+    #[command(subcommand)]
+    Log(logbook::Command),
+    /// Save a completed LoggedQso JSON contact to the shared log or a specified ADIF file.
     LogQso {
         #[arg(long)]
         settings: PathBuf,
         contact: PathBuf,
-        logbook: PathBuf,
+        logbook: Option<PathBuf>,
     },
     /// Stream read-only DX cluster spots using the desktop station profile
     Spots(spots::Spots),
@@ -1233,6 +1237,7 @@ fn run(cli: Cli, console: &Console) -> Result<()> {
             return tdigi_ic7760_iq::probe(&mut std::io::stdout().lock(), || cancel.is_cancelled());
         }
         Command::Qrz { command } => return qrz::run(command),
+        Command::Log(command) => return logbook::run(command),
         Command::LogQso {
             settings,
             contact,

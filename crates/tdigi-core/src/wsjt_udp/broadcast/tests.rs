@@ -86,6 +86,8 @@ fn qso() -> LoggedQso {
         exchange_sent: String::new(),
         exchange_received: String::new(),
         propagation_mode: String::new(),
+        qsl_sent: String::new(),
+        qsl_received: String::new(),
     }
 }
 

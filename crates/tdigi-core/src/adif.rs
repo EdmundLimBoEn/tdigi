@@ -1,9 +1,8 @@
-//! Reader and minimal writer for ADI records. Lengths are bytes, including in
-//! unknown fields.
+//! Read and write ADI. Lengths are bytes except for a Log4OM file import quirk.
 use crate::{awards::Qso, dxcc::CountryFile};
 use std::collections::HashMap;
 
-const MAX_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct AdifRecord {
@@ -36,6 +35,15 @@ impl HeaderState {
             "SWL",
             "QSO_DATE",
             "TIME_ON",
+            "QSO_DATE_OFF",
+            "TIME_OFF",
+            "STATION_CALLSIGN",
+            "OPERATOR",
+            "MY_GRIDSQUARE",
+            "COMMENT",
+            "RST_SENT",
+            "RST_RCVD",
+            "QSL_SENT",
             "BAND",
             "FREQ",
             "MODE",
@@ -102,13 +110,45 @@ pub fn parse(input: &str, countries: &CountryFile) -> crate::Result<Vec<Qso>> {
 
 /// Keep every record, including SWL reports, in order for QRZ log ID reconciliation.
 pub fn parse_records(input: &str, countries: &CountryFile) -> crate::Result<Vec<AdifRecord>> {
+    let mut records = Vec::new();
+    scan(input, false, |fields, range| {
+        let mut qso = to_qso(&fields, countries)?;
+        let swl = fields
+            .get("SWL")
+            .is_some_and(|v| v.eq_ignore_ascii_case("Y"));
+        if swl {
+            // Filtering bypasses the store's validation. A malformed report
+            // must still abort a full QRZ replacement or local import.
+            qso.normalize()?;
+        }
+        records.push(AdifRecord {
+            range,
+            qso,
+            swl,
+            qrz_log_id: fields
+                .get("APP_QRZLOG_LOGID")
+                .filter(|s| !s.is_empty())
+                .map(|s| s.parse())
+                .transpose()?,
+        });
+        Ok(())
+    })?;
+    Ok(records)
+}
+
+pub(crate) fn scan(
+    input: &str,
+    local_import: bool,
+    mut visit: impl FnMut(HashMap<String, String>, std::ops::Range<usize>) -> crate::Result<()>,
+) -> crate::Result<()> {
+    let mut character_lengths = false;
     if input.len() > MAX_BYTES {
         return Err("ADIF file too large".into());
     }
     let mut remaining = input;
     let mut record_start = 0;
-    let mut fields = HashMap::new();
-    let mut records = Vec::new();
+    let mut fields = HashMap::<String, String>::new();
+
     let mut header = HeaderState::default();
     while let Some(start) = remaining.find('<') {
         remaining = &remaining[start + 1..];
@@ -117,39 +157,38 @@ pub fn parse_records(input: &str, countries: &CountryFile) -> crate::Result<Vec<
         remaining = &remaining[end + 1..];
         if tag.eq_ignore_ascii_case("EOH") {
             header.end_header()?;
+            // Log4OM 2 emits UTF-8 data with character counts even in ADI.
+            // Do not change the byte boundaries used by QRZ reconciliation.
+            character_lengths = local_import
+                && fields
+                    .get("PROGRAMID")
+                    .is_some_and(|id| id.eq_ignore_ascii_case("LOG4OM2"));
             record_start = input.len() - remaining.len();
             fields.clear();
             continue;
         }
         if tag.eq_ignore_ascii_case("EOR") {
-            let mut qso = to_qso(&fields, countries)?;
-            let swl = fields
-                .get("SWL")
-                .is_some_and(|v| v.eq_ignore_ascii_case("Y"));
-            if swl {
-                // Filtering bypasses the store's validation. A malformed report
-                // must still abort a full QRZ replacement or local import.
-                qso.normalize()?;
-            }
             let end = input.len() - remaining.len();
-            records.push(AdifRecord {
-                range: record_start..end,
-                qso,
-                swl,
-                qrz_log_id: fields
-                    .get("APP_QRZLOG_LOGID")
-                    .filter(|s| !s.is_empty())
-                    .map(|s| s.parse())
-                    .transpose()?,
-            });
+            visit(std::mem::take(&mut fields), record_start..end)?;
             record_start = end;
-            fields.clear();
             continue;
         }
         let mut parts = tag.split(':');
         let raw_name = parts.next().unwrap_or("");
         let name = raw_name.trim().to_ascii_uppercase();
-        let length = parts.next().ok_or("invalid ADIF field")?.parse::<usize>()?;
+        let digits = parts.next().ok_or("invalid ADIF field")?;
+        if !digits.bytes().all(|c| c.is_ascii_digit()) {
+            return Err("invalid ADIF length".into());
+        }
+        let mut length = digits.parse::<usize>()?;
+        if character_lengths
+            && length <= remaining.len()
+            && !remaining.as_bytes()[..length].is_ascii()
+        {
+            let mut chars = remaining.chars();
+            chars.nth(length - 1).ok_or("invalid ADIF length")?;
+            length = remaining.len() - chars.as_str().len();
+        }
         let field_type = parts.next();
         if name.is_empty()
             || !valid_field_name(raw_name, &name)
@@ -168,30 +207,126 @@ pub fn parse_records(input: &str, countries: &CountryFile) -> crate::Result<Vec<
         remaining = rest;
         header.observe_field(&name);
         // A missing EOR can otherwise attach the previous contact's QSL to a new call.
-        if fields.insert(name, value.trim().to_string()).is_some() {
+        let value = if local_import { value } else { value.trim() };
+        if fields.insert(name, value.to_string()).is_some() {
             return Err("Repeated ADIF field. Check for a missing record separator.".into());
         }
     }
     if !fields.is_empty() {
         return Err("incomplete ADIF record".into());
     }
-    Ok(records)
+    Ok(())
 }
 
-// ADIF 3.1.8 submodes with separators outside the ordinary mode alphabet.
-// Keep the full value in the contact key, even when the receiver queries
-// the parent mode (for example, Olivia at either tone count).
-pub(crate) fn extended_submode_parent(mode: &str) -> Option<&'static str> {
+// ADIF 3.1.8 III.B.10, https://www.adif.org/318/ADIF_318.htm#Mode_Enumeration
+pub(crate) fn standard_mode(mode: &str) -> bool {
+    matches!(
+        mode,
+        "AM" | "ARDOP"
+            | "ATV"
+            | "CHIP"
+            | "CLO"
+            | "CONTESTI"
+            | "CW"
+            | "DIGITALVOICE"
+            | "DOMINO"
+            | "DYNAMIC"
+            | "FAX"
+            | "FM"
+            | "FSK"
+            | "FSK441"
+            | "FT8"
+            | "HELL"
+            | "ISCAT"
+            | "JT4"
+            | "JT44"
+            | "JT65"
+            | "JT6M"
+            | "JT9"
+            | "MFSK"
+            | "MSK144"
+            | "MT63"
+            | "MTONE"
+            | "OFDM"
+            | "OLIVIA"
+            | "OPERA"
+            | "PAC"
+            | "PAX"
+            | "PKT"
+            | "PSK"
+            | "PSK2K"
+            | "Q15"
+            | "QRA64"
+            | "ROS"
+            | "RTTY"
+            | "RTTYM"
+            | "SSB"
+            | "SSTV"
+            | "T10"
+            | "THOR"
+            | "THRB"
+            | "TOR"
+            | "V4"
+            | "VOI"
+            | "WINMOR"
+            | "WSPR"
+    )
+}
+
+pub(crate) fn submode_parent(mode: &str) -> Option<&'static str> {
     match mode {
+        "CHIP64" | "CHIP128" => Some("CHIP"),
+        "PCW" => Some("CW"),
+        "C4FM" | "DMR" | "DSTAR" | "FREEDV" | "M17" => Some("DIGITALVOICE"),
+        "DOM-M" | "DOM4" | "DOM5" | "DOM8" | "DOM11" | "DOM16" | "DOM22" | "DOM44" | "DOM88"
+        | "DOMINOEX" | "DOMINOF" => Some("DOMINO"),
+        "FREEDATA" | "VARA HF" | "VARA SATELLITE" | "VARA FM 1200" | "VARA FM 9600" => {
+            Some("DYNAMIC")
+        }
+        "SCAMP_FAST" | "SCAMP_SLOW" | "SCAMP_VSLOW" => Some("FSK"),
+        "FMHELL" | "FSKH105" | "FSKH245" | "FSKHELL" | "HELL80" | "HELLX5" | "HELLX9" | "HFSK"
+        | "PSKHELL" | "SLOWHELL" => Some("HELL"),
+        "ISCAT-A" | "ISCAT-B" => Some("ISCAT"),
+        "JT4A" | "JT4B" | "JT4C" | "JT4D" | "JT4E" | "JT4F" | "JT4G" => Some("JT4"),
+        "JT65A" | "JT65B" | "JT65B2" | "JT65C" | "JT65C2" => Some("JT65"),
+        "JT9-1" | "JT9-2" | "JT9-5" | "JT9-10" | "JT9-30" | "JT9A" | "JT9B" | "JT9C" | "JT9D"
+        | "JT9E" | "JT9E FAST" | "JT9F" | "JT9F FAST" | "JT9G" | "JT9G FAST" | "JT9H"
+        | "JT9H FAST" => Some("JT9"),
+        "FSQCALL" | "FST4" | "FST4W" | "FT2" | "FT4" | "JS8" | "JTMS" | "JTTY" | "MFSK4"
+        | "MFSK8" | "MFSK11" | "MFSK16" | "MFSK22" | "MFSK31" | "MFSK32" | "MFSK64" | "MFSK64L"
+        | "MFSK128" | "MFSK128L" | "Q65" => Some("MFSK"),
+        "SCAMP_OO" | "SCAMP_OO_SLW" => Some("MTONE"),
+        "RIBBIT_PIX" | "RIBBIT_SMS" => Some("OFDM"),
         "OLIVIA 4/125" | "OLIVIA 4/250" | "OLIVIA 8/250" | "OLIVIA 8/500" | "OLIVIA 16/500"
         | "OLIVIA 16/1000" | "OLIVIA 32/1000" => Some("OLIVIA"),
-        "JT9E FAST" | "JT9F FAST" | "JT9G FAST" | "JT9H FAST" => Some("JT9"),
-        "RIBBIT_PIX" | "RIBBIT_SMS" => Some("OFDM"),
-        "SCAMP_FAST" | "SCAMP_SLOW" | "SCAMP_VSLOW" => Some("FSK"),
-        "SCAMP_OO" | "SCAMP_OO_SLW" => Some("MTONE"),
-        "VARA HF" | "VARA SATELLITE" | "VARA FM 1200" | "VARA FM 9600" => Some("DYNAMIC"),
+        "OPERA-BEACON" | "OPERA-QSO" => Some("OPERA"),
+        "PAC2" | "PAC3" | "PAC4" => Some("PAC"),
+        "PAX2" => Some("PAX"),
+        "8PSK125" | "8PSK125F" | "8PSK125FL" | "8PSK250" | "8PSK250F" | "8PSK250FL" | "8PSK500"
+        | "8PSK500F" | "8PSK1000" | "8PSK1000F" | "8PSK1200F" | "FSK31" | "PSK10" | "PSK31"
+        | "PSK63" | "PSK63F" | "PSK63RC4" | "PSK63RC5" | "PSK63RC10" | "PSK63RC20"
+        | "PSK63RC32" | "PSK125" | "PSK125C12" | "PSK125R" | "PSK125RC10" | "PSK125RC12"
+        | "PSK125RC16" | "PSK125RC4" | "PSK125RC5" | "PSK250" | "PSK250C6" | "PSK250R"
+        | "PSK250RC2" | "PSK250RC3" | "PSK250RC5" | "PSK250RC6" | "PSK250RC7" | "PSK500"
+        | "PSK500C2" | "PSK500C4" | "PSK500R" | "PSK500RC2" | "PSK500RC3" | "PSK500RC4"
+        | "PSK800C2" | "PSK800RC2" | "PSK1000" | "PSK1000C2" | "PSK1000R" | "PSK1000RC2"
+        | "PSKAM10" | "PSKAM31" | "PSKAM50" | "PSKFEC31" | "QPSK31" | "QPSK63" | "QPSK125"
+        | "QPSK250" | "QPSK500" | "SIM31" => Some("PSK"),
+        "QRA64A" | "QRA64B" | "QRA64C" | "QRA64D" | "QRA64E" => Some("QRA64"),
+        "ROS-EME" | "ROS-HF" | "ROS-MF" => Some("ROS"),
+        "ASCI" => Some("RTTY"),
+        "LSB" | "USB" => Some("SSB"),
+        "THOR-M" | "THOR4" | "THOR5" | "THOR8" | "THOR11" | "THOR16" | "THOR22" | "THOR25X4"
+        | "THOR50X1" | "THOR50X2" | "THOR100" => Some("THOR"),
+        "THRBX" | "THRBX1" | "THRBX2" | "THRBX4" | "THROB1" | "THROB2" | "THROB4" => Some("THRB"),
+        "AMTORFEC" | "GTOR" | "NAVTEX" | "SITORB" => Some("TOR"),
         _ => None,
     }
+}
+
+// Award lookups also use the parent of modes with non-token separators.
+pub(crate) fn extended_submode_parent(mode: &str) -> Option<&'static str> {
+    submode_parent(mode).filter(|_| mode.contains([' ', '_']))
 }
 
 fn valid_field_name(raw: &str, name: &str) -> bool {
@@ -285,7 +420,7 @@ fn to_qso(fields: &HashMap<String, String>, countries: &CountryFile) -> crate::R
 
 /// ADI header as WSJT-X writes it before a Logged ADIF record.
 pub fn header(program_id: &str, program_version: &str) -> String {
-    let mut out = String::from("\n<adif_ver:5>3.1.0\n");
+    let mut out = String::from("\n<adif_ver:5>3.1.8\n");
     write_tag(&mut out, "programid", program_id);
     out.push('\n');
     write_tag(&mut out, "programversion", program_version);
@@ -357,7 +492,7 @@ const BANDS: &[(&str, u64, u64)] = &[
     ("submm", 300_000_000_000, 7_500_000_000_000),
 ];
 
-fn band_from_frequency(value: &str) -> Option<&'static str> {
+pub(crate) fn band_from_frequency(value: &str) -> Option<&'static str> {
     let mhz = value.parse::<f64>().ok()?;
     BANDS.iter().find_map(|&(band, low, high)| {
         let range = low as f64 / 1_000_000.0..=high as f64 / 1_000_000.0;

@@ -1,4 +1,5 @@
 import { Spots } from "./spots.js";
+import { installLogbook } from "./logbook.js";
 import { History } from "./history.js";
 import { KiwiSlices } from "./kiwi-slices.js";
 import { LOCATION_CONFLICT } from "./qrz.js";
@@ -36,6 +37,7 @@ const feed = new Feed(mode => {
   void runCommand("select_band", { meters: band.meters, focus, expectedRevision: state.configRevision });
 }), scope = new Scope();
 const history = new History(feed, scope, invoke);
+installLogbook(invoke, history);
 const kiwiSlices = new KiwiSlices(el("kiwi-slices"));
 const listener = new ListenControls(scope, invoke, () => state, render);
 const spots = new Spots(history, listener, invoke);

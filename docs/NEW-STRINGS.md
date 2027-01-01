@@ -1547,3 +1547,24 @@ The command reuses the standard argument parser for missing or invalid values, t
 | `contact.received` | Report received |
 | `contact.log` | Log QSO |
 | `contact.error` | Could not log contact. |
+
+## Local QSO log
+
+| Context | English placeholder |
+| --- | --- |
+| Activity | QSO log · Close · Log completed QSO… · Search contacts · Call, band, mode or comment · Search · Previous · Next |
+| Results | No matching contacts. · No contacts yet. · Edit contact · Other ADIF fields · Save changes · Delete contact · Delete {call} on {date} at {time} UTC from the local log? |
+| Entry | DX call · Mode · Station callsign · My grid · From settings · Operator · Comment · QSL sent · QSL received · Unknown · Yes · No · Requested · Queued · Ignore |
+| Edit | Submode · Frequency (MHz) · Start date · Start time · End date · End time · Report sent · Report received · DX grid · Y, N, R, Q or I · Y, N, R or I |
+| Edit help | Use UTC dates (YYYYMMDD) and times (HHMM or HHMMSS). For FT4 or JS8, set mode to MFSK and enter the submode. |
+| Import | ADIF file · Check duplicates · Import ADIF · Check for duplicates before importing. Existing contacts stay unchanged. Imports and edits are local only. |
+| Counts | {count} new (check only) · {count} added · 1 duplicate · {count} duplicates · {count} SWL |
+| File selection | Could not read this file. Choose an accessible UTF-8 ADIF file. |
+| Files | Save a copy to Downloads · Export ADIF · Back up database · ADIF uses ASCII. Back up the database to keep all text. · Saved {path} · Replaced non-ASCII text with ? in {count} fields. Use backup to retain all text. |
+| Conflicts | This contact is already in the QSO log. · Contact changed or deleted. Refresh the QSO log. · QSO log unavailable. |
+| Delivery | Saved locally. QRZ upload failed: {error} · Saved locally. WSJT-X announcement failed: {error} |
+| Validation | Record {number}: {error} · Missing {field}. · Invalid {field}. · Invalid text in {field}. · Blank {field}. · Invalid {field}. Use a 2, 4, 6 or 8 character Maidenhead locator. · Check MODE and SUBMODE. FT4 and JS8 use MFSK. |
+| UTC and band | Use a UTC date in YYYYMMDD format from 1930 onwards. · Use HHMM or HHMMSS in UTC. · End of contact precedes the start. · Invalid UTC end date. · Use a decimal frequency in MHz. · Band and frequency in MHz disagree. · Enter a valid ADIF band or frequency in MHz. · Frequency outside ADIF bands. Use MHz. |
+| QSL | QSL sent must be Y, N, I, R or Q. · QSL received must be Y, N, I or R. · Verified is import-only. · Logged QSO: invalid QSL status |
+| CLI | Manage the local QSO log shared with TDIGI desktop. · List contacts as JSON, newest additions first. Search any field. · Import ADIF, skipping duplicates and SWL reports. · Validate and count duplicates without saving. · Edit a contact using ADIF FIELD=value pairs. FIELD= clears an optional value. · Delete a local contact by ID and revision from list. · Export all contacts to a new ADIF file. · Save a complete SQLite snapshot to a new file. |
+| CLI errors | Expected FIELD=value. · Repeated field. · Cannot edit {name}. · Choose a regular ADIF log file. · The ADIF file would exceed 64 MiB. · Use ASCII for an ADIF file or omit the destination to save the original text locally. |

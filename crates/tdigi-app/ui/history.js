@@ -254,13 +254,15 @@ export class History {
     this.target = record;
     const form = el("contact-form");
     form.reset();
-    el("contact-summary").textContent = sender(record) + " · " + record.mode;
+    el("contact-manual").hidden = Boolean(record);
+    form.elements.call.disabled = Boolean(record);
+    el("contact-summary").textContent = record ? sender(record) + " · " + record.mode : "";
     el("contact-error").textContent = "";
-    const start = new Date(record.slotUtc);
+    const start = new Date(record?.slotUtc ?? Date.now());
     form.elements.start.value = start.toISOString().slice(0,19);
     form.elements.end.value = new Date(Math.max(Date.now(), start.getTime())).toISOString().slice(0,19);
-    form.elements.hz.value = Math.round(absolute(record));
-    form.elements.grid.value = record.parsedMessage?.grid ?? "";
+    form.elements.hz.value = record ? Math.round(absolute(record)) : "";
+    form.elements.grid.value = record?.parsedMessage?.grid ?? "";
     this.contact.showModal();
   }
 
@@ -270,21 +272,26 @@ export class History {
     const fields = event.target.elements;
     const utc = field => new Date(field.value + "Z").toISOString();
     const qso = {
-      dxCall:sender(this.target), mode:this.target.mode, dxGrid:fields.grid.value.trim(),
+      dxCall:this.target ? sender(this.target) : fields.call.value.trim(),
+      mode:this.target?.mode ?? fields.mode.value, dxGrid:fields.grid.value.trim(),
       txFrequencyHz:Number(fields.hz.value), timeOn:utc(fields.start), timeOff:utc(fields.end),
       reportSent:fields.sent.value.trim(), reportReceived:fields.received.value.trim()
     };
+    for (const [key, field] of Object.entries({myCall:"station",myGrid:"mygrid",
+      operatorCall:"operator",comments:"comment",qslSent:"qslSent",qslReceived:"qslReceived"})) {
+      if (fields[field]?.value) qso[key] = fields[field].value;
+    }
     this.logging = true;
     el("contact-cancel").disabled = true;
     try {
       await this.invoke("wsjtx_log_qso", {qso, manual:event.submitter?.value === "upload"});
-      this.contact.close();
+      this.contact.close("saved");
     } catch (error) {
       el("contact-error").textContent = error.message || "Could not log contact.";
     } finally {
       this.logging = false;
       el("contact-cancel").disabled = false;
-      void this.refreshUploads();
+      if (this.call) void this.refreshUploads();
     }
   }
 }
