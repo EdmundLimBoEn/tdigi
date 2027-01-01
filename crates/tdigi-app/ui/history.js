@@ -77,6 +77,7 @@ export class History {
   activate(key) {
     this.mode = key;
     this.spots?.activate(key === "spots");
+    this.sstv?.activate(key === "sstv");
     this.combined.scrollTop = 0;
     this.refresh();
   }
@@ -142,6 +143,7 @@ export class History {
       const row = this.entries.find(e => e.row.dataset.rowKey === this.anchor.key)?.row;
       if (row) this.combined.scrollTop += row.getBoundingClientRect().top - this.anchor.y;
     }
+    if (this.mode === "sstv") return;
     if (this.mode === "spots") {
       this.spots.inspect();
       return;

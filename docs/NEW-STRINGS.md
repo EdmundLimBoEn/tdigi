@@ -1,5 +1,18 @@
 # New or changed user-facing strings
 
+## SSTV receive
+
+| Where | English placeholder |
+| --- | --- |
+| Pane and inputs | SSTV · SSTV frequency · SSTV mode · Auto · VIS · Robot36 · Scottie S1 · Martin M1 · PD120 |
+| Presets | 14.230 MHz USB · 14.233 MHz USB · 21.340 MHz USB · 28.680 MHz USB · 7.171 MHz LSB · 145.800 MHz FM · ISS |
+| Plan | Add slice · Update slice · Remove slice · SSTV only · Use only SSTV for this receiver plan · No SSTV slice · Receiving · RX only |
+| Picture | Reception · Started UTC · Frequency · Sync SNR · Lines · Received SSTV picture · Saved SSTV picture · Saved |
+| Gallery | Gallery · Open {picture} · Delete · Delete this saved SSTV picture? · Back to receive · No saved pictures yet. |
+| Empty states | Select a receiver first. · Choose a frequency and add a slice before starting receive. · Stop receive to add an SSTV slice. · Start receive to listen for a picture. · Waiting for SSTV sync… |
+| Errors | Select an SSTV frequency. · SSTV picture unavailable · ISS FM requires 9 kHz on each side of the dial · Incomplete SSTV image · Too many SSTV copies |
+| CLI | Decode a recorded mono WAV (FT8, FT4 or SSTV) · Save received SSTV PNGs here (default: recording folder or TDIGI Sessions/SSTV) · Override SSTV VIS detection, including for headerless audio · --sstv-mode requires an SSTV slice · SSTV {mode} {dial} Hz {SNR} dB · {path} |
+
 ## IC-7760 radio scope
 
 | Context | English placeholder |

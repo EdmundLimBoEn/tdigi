@@ -33,6 +33,7 @@ use tdigi_core::{
 };
 use time::format_description::well_known::Rfc3339;
 
+pub mod sstv;
 mod warnings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -594,6 +595,7 @@ fn discover_jt9(
 
 #[derive(Default)]
 struct Inner {
+    sstv: sstv::Preview,
     cluster: crate::spots::Feed,
     callsigns: tdigi_core::callsigns::Callsigns,
     state: Snapshot,
@@ -2170,6 +2172,7 @@ impl Controller {
             inner.reporter.clear_session();
             inner.wsjtx.end_session();
             inner.state.listen_request_id = None;
+            inner.sstv = Default::default();
             let state = &mut inner.state;
             state.session_id += 1;
             state.sequence += 1;
@@ -2491,6 +2494,11 @@ impl Controller {
                     if inner.state.session_id != generation {
                         return;
                     }
+                    if let SessionEvent::Sstv(scan) = event {
+                        drop(inner);
+                        self.receive_sstv(*scan);
+                        return;
+                    }
                     let parsed = match &event {
                         SessionEvent::Decode(ReceiveRecord::Digital(decode))
                         | SessionEvent::DecodeInEpoch {
@@ -2754,6 +2762,11 @@ impl Controller {
                     }
                     MultiKiwiEvent::Session(event) => {
                         let event = *event;
+                        if let SessionEvent::Sstv(scan) = event {
+                            drop(inner);
+                            self.receive_sstv(*scan);
+                            return;
+                        }
                         let parsed = match &event {
                             SessionEvent::DecodeInEpoch {
                                 record: ReceiveRecord::Digital(decode),

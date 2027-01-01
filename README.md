@@ -73,6 +73,8 @@ frequency-labelled decodes rather than attributing IQ to an unverified
 frequency. Speaker playback and physical tuner settling are not yet
 hardware-qualified.
 
+[SSTV receive](docs/SSTV.md) decodes Robot36, Scottie S1, Martin M1 and PD120 into a live desktop preview and PNG gallery. The CLI accepts WAV, IQ and live sources.
+
 For the added modes, see the [JS8/continuous receiver guide](helpers/js8/README.md)
 and [mixed-mode RTL-TCP example](examples/m4-a2-rtl-tcp.yaml). JS8 requires a
 separately installed, pinned JS8Call 2.2 WAV decoder and receive text adapter.
