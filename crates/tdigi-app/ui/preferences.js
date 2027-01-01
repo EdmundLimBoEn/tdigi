@@ -96,6 +96,7 @@ export class StationPreferences {
       tab.onkeydown = event => {
         const index = this.tabs.indexOf(tab);
         const next = { ArrowRight: (index + 1) % this.tabs.length, ArrowLeft: (index + this.tabs.length - 1) % this.tabs.length,
+          ArrowUp: (index + this.tabs.length - 4) % this.tabs.length, ArrowDown: (index + 4) % this.tabs.length,
           Home: 0, End: this.tabs.length - 1 }[event.key];
         if (next != null) {
           event.preventDefault();
@@ -155,6 +156,7 @@ export class StationPreferences {
       el(tab.getAttribute("aria-controls")).hidden = !selected;
     }
     el("preferences-form").hidden = name === "receiver";
+    if (this.activeTab !== name) el("panel-" + name).scrollTop = 0;
     this.activeTab = name;
   }
 

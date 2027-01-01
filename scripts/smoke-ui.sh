@@ -626,6 +626,13 @@ with subprocess.Popen([app, "--smoke-report", str(perf_path), "--smoke-perf-endp
         assert zoomed["highHz"]-zoomed["lowHz"] < f["highHz"]-f["lowHz"]
         assert zoomed["binHz"] < f["binHz"]
         anchor = z["anchorFraction"]
+        before, stepped, pinched = z["beforeStep"], z["stepped"], z["pinched"]
+        assert stepped["dialHz"] == before["dialHz"] + 100 and stepped["viewRevision"] == before["viewRevision"]
+        assert pinched["dialHz"] == zoomed["dialHz"] == stepped["dialHz"]
+        assert pinched["highHz"] - pinched["lowHz"] == (f["highHz"] - f["lowHz"]) / 2
+        assert abs((f["lowHz"] + anchor*(f["highHz"]-f["lowHz"])) -
+                   (pinched["lowHz"] + anchor*(pinched["highHz"]-pinched["lowHz"]))) <= f["binHz"]
+        assert zoomed["rows"] >= pinched["rows"] >= stepped["rows"] > 0, "Zoom lost waterfall history"
         assert abs((f["lowHz"] + anchor*(f["highHz"]-f["lowHz"])) -
                    (zoomed["lowHz"] + anchor*(zoomed["highHz"]-zoomed["lowHz"]))) <= f["binHz"]
         assert panned["lowHz"] < zoomed["lowHz"] and panned["viewRevision"] > zoomed["viewRevision"]

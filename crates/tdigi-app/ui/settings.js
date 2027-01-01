@@ -102,10 +102,12 @@ export class ReceiverSettings {
       }
     });
     el("drawer").addEventListener("close", () => {
+      if (el("drawer").open) return;
       this.scanRevision++;
       clearInterval(this.pollTimer);
       this.pollTimer = null;
-      (this.opener ?? el("settings")).focus();
+      this.opener?.focus();
+      if (document.activeElement !== this.opener) el("settings").focus();
     });
     const tci = write => this.perform(async () => {
       const sessionId = this.getState().sessionId;
@@ -193,6 +195,7 @@ export class ReceiverSettings {
         : model === "kx3"
         ? "ACC1 for CAT. Use PHONES for audio or RX I/Q into a 48000 Hz stereo line input."
         : "Select the radio’s USB audio input and match the CAT baud rate.";
+      el("network-cat").hidden = !!model;
       el("usb-cat-kind").disabled = !!model;
       el("usb-cat").disabled = !!model || !el("usb-cat-kind").value;
       el("usb-center").readOnly = !!model || !!el("usb-cat").value.trim();
@@ -231,18 +234,19 @@ export class ReceiverSettings {
       .filter(node => node.tabIndex >= 0 && !node.matches(":disabled") && node.getClientRects().length);
   }
 
-  async open(tab = "general") {
+  async open(tab = "general", opener = el(tab === "panes" ? "panes" : "settings")) {
     const state = this.getState();
     if (!state) return;
     this.showError(null);
     this.loadReceiver(state);
-    el("source-picker").open = !state.requested;
+    el("source-picker").open = tab === "receiver" || !state.requested;
     this.refresh();
     this.preferences.draft = null;
-    this.opener = el(tab === "panes" ? "panes" : "settings");
+    this.opener = opener;
+    clearInterval(this.pollTimer);
     this.preferences.tab(tab);
     el("drawer").showModal();
-    if (tab === "panes") el("tab-panes").focus();
+    el("tab-" + tab).focus();
     void this.qrz.open();
     await this.perform(async () => {
       if (this.sourceManifestKey === null) this.setSourceManifests(await this.invoke("radio_manifests"));
@@ -500,7 +504,6 @@ export class ReceiverSettings {
     const node = el("settings-error");
     node.hidden = !error;
     node.textContent = error ? (error.message ?? String(error)) : "";
-    if (error && el("drawer").open) node.scrollIntoView({ block: "nearest" });
   }
 
   async perform(action) {
@@ -660,7 +663,10 @@ export class ReceiverSettings {
       el("source-picker").open = false;
       await this.preferences.refresh(true);
     });
-    if (selected && el("drawer").open) el("offset-input").focus();
+    if (selected && el("drawer").open) {
+      const offset = el("offset-input");
+      (offset.disabled ? el("center-input") : offset).focus();
+    }
   }
 
   async applyReceiver() {

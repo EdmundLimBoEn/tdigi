@@ -13,6 +13,23 @@
 | CI-V errors | Invalid IC-7760 scope {mode, span, edges, edge number, switch} / Could not confirm IC-7760 scope restoration: {error} |
 | CLI | Stream IC-7760 display rows over controller USB CI-V until Ctrl-C. / Controller USB CI-V serial device (virtual port A by default). / Emit one JSON object per sweep, with 689 raw display levels (0–200). |
 
+## Desktop setup and scope controls
+
+English placeholders for Edmund to review before release.
+
+| Key | English placeholder | Context |
+| --- | --- | --- |
+| `setup-title` | Set up your receiver | No source selected |
+| `setup` | Choose a radio, a network receiver or an IQ recording. For USB audio, select the input and radio preset under Receiver. | First run |
+| `setup-source`, `source` | Choose source | Open Receiver settings |
+| `setup-audio` | Audio output | Open Audio settings |
+| `receiver-status` | No source | Omit empty rate, center and gain values |
+| `axis` | Scroll on a number to tune. Scroll between numbers to zoom. | Frequency scale tooltip |
+| `usb-radio` | Manual dial, rigctld or flrig / Xiegu G90 | USB audio controller choices, including the restored G90 preset |
+| `panel-general` | Station details / Station information / Antenna description | General settings |
+| `audio-output` | Listen output / Choose the radio input under Receiver. | Audio settings |
+| `panel-frequencies` | Working frequencies | Frequencies heading |
+
 ## IC-7760 RF deck I/Q
 
 | Wording | Where it appears |

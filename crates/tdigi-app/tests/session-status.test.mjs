@@ -43,6 +43,17 @@ async function desktop(t, bands = [], receivePlan) {
   return { el, render };
 }
 
+test("first-run setup yields to the selected receiver even before starting", async t => {
+  const { el, render } = await desktop(t);
+  assert.equal(el("setup").hidden, false);
+  assert.equal(el("section.scope").hidden, true);
+  assert.equal(el("receiver-status").textContent, "No source");
+  render({sequence:1, phase:"idle", sessionId:0});
+  assert.equal(el("setup").hidden, true);
+  assert.equal(el("section.scope").hidden, false);
+  assert.equal(el("start").disabled, false);
+});
+
 test("session status distinguishes failed decoder slots from dropped data", async t => {
   const { el, render } = await desktop(t);
   const status = el("receiver-status");
