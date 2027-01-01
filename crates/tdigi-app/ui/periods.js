@@ -8,10 +8,13 @@ function node(tag, className, text) {
 }
 
 export function summaryText(count, stats) {
-  const km = stats?.medianKm;
-  const median = km == null ? "—" : (stats.approximate ? "~" : "") + km.toLocaleString("en-US") + " km";
-  return [count + (count === 1 ? " decode" : " decodes"), (stats?.newDxcc ?? "—") + " new DXCC",
-    (stats?.rare ?? "—") + " rare", "Median " + median].join("  ·  ");
+  const parts = [count + (count === 1 ? " decode" : " decodes")];
+  if (stats?.newDxcc != null) parts.push(stats.newDxcc + " new DXCC");
+  if (stats?.rare != null) parts.push(stats.rare + " rare");
+  if (stats?.medianKm != null) {
+    parts.push("Median " + (stats.approximate ? "~" : "") + stats.medianKm.toLocaleString("en-US") + " km");
+  }
+  return parts.join("  ·  ");
 }
 
 export class PeriodControls {

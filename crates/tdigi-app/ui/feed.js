@@ -9,6 +9,7 @@ const formatter = timeZone => new Intl.DateTimeFormat("en-GB", {
 });
 const utc = formatter("UTC"), sgt = formatter("Asia/Singapore");
 const continuous = mode => ["cw", "rtty", "oli", "psk"].includes(mode);
+const counted = (n, unit) => n + " " + unit + (n === 1 ? "" : "s");
 const inactiveLabels = {
   missingJs8Helpers: "JS8 decoder unavailable · Install js8 and tdigi-js8-text",
   outsideUsableSpan: "Outside usable span",
@@ -180,9 +181,9 @@ export class Feed {
       panel.pane.classList.toggle("inactive", !available);
       const latestCw = mode === "cw" ? retained.at(-1) : null;
       const count = available ? (mode === "cw" && latestCw?.wpm != null ? "~" + Math.round(latestCw.wpm) + " WPM"
-        : continuous(mode) ? lines.length + (lines.length === 1 ? " line" : " lines")
-        : mode === "js8" ? retained.reduce((n, record) => n + (record.js8?.frames?.length ?? 1), 0) + " frames"
-        : retained.length + " decodes") : inactiveLabel(state, displayed);
+        : continuous(mode) ? counted(lines.length, "line")
+        : mode === "js8" ? counted(retained.reduce((n, record) => n + (record.js8?.frames?.length ?? 1), 0), "frame")
+        : counted(retained.length, "decode")) : inactiveLabel(state, displayed);
       const reasons = [...new Set(paused.map(slice => pauseLabels[slice.phase]))];
       panel.meta.textContent = displayed.length ? displayed.map(slice => groupedFreq(slice.dialHz) + (slice.profile ? " · " + slice.profile : "")).join(" / ") + " · " +
         (configured.length && paused.length === configured.length ? reasons.join(" / ") : [count, ...reasons].join(" · ")) : count;

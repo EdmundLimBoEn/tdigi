@@ -206,7 +206,7 @@ summaries follow the global message filter and stay visible when you
 choose a single period. Each DXCC prefix counts as new
 once, in the period where it first appears in the displayed receive
 history. This measures first appearances in the current view, independent
-of your logbook. A dash means the information is unavailable. TDIGI has
+of your logbook. Pane headers omit unavailable statistics. TDIGI has
 no rarity list. The median uses only known distances. A tilde indicates
 that at least one estimate used a country centre.
 

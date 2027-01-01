@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Feed } from "../ui/feed.js";
-import { cqControl, manualTxMode } from "../ui/periods.js";
+import { cqControl, manualTxMode, summaryText } from "../ui/periods.js";
 import { TransmitControls } from "../ui/transmit.js";
 
 function dom(t) {
@@ -62,8 +62,8 @@ test("mode panes preserve fractional UTC, filter independently and ignore stale 
   pending[3].resolve({even:{newDxcc:1, medianKm:905, approximate:true}});
   pending[1].resolve({even:{newDxcc:2, medianKm:200}});
   await Promise.resolve();
-  assert.match(even.textContent, /1 decode .*1 new DXCC .*— rare .*Median ~905 km/);
-  assert.match(odd.textContent, /— new DXCC .*Median —/);
+  assert.equal(even.textContent, "1 decode  ·  1 new DXCC  ·  Median ~905 km");
+  assert.equal(odd.textContent, "1 decode");
 });
 
 test("only CQ can send a period override and editing into a reply clears it", async t => {
@@ -101,4 +101,10 @@ test("manual FT4 replies stay on the primary dial when a wider plan lists FT8 fi
   state.sessionRequested.slices.push({mode:"FT8", dialHz:14080000, offsetHz:0});
   assert.equal(manualTxMode(state, "FT8"), "FT8");
   assert.equal(manualTxMode(state, "FT4"), "FT4");
+});
+
+test("period summaries distinguish measured zeroes from missing data", () => {
+  assert.equal(summaryText(0), "0 decodes");
+  assert.equal(summaryText(2, {newDxcc: 0, rare: null, medianKm: 0}),
+    "2 decodes  ·  0 new DXCC  ·  Median 0 km");
 });

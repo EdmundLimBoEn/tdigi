@@ -48,6 +48,7 @@ assert.equal(ft8.empty.textContent, "No decoded messages yet.");
 assert.equal(feed.panels.get("cw").pane.dataset.active, "false");
 assert.equal(ft4.pane.dataset.active, "true");
 feed.render([{ ...record, message: "K1ABC K2DEF -10" }], state);
+assert.match(ft8.meta.textContent, /1 decode$/);
 assert.equal(ft8.empty.textContent, "No CQ messages in retained activity");
 nodes.filter.value = "all";
 nodes.filter.onchange();
@@ -281,7 +282,10 @@ const js8Records = [
   { ...record, mode: "JS8Call", sequence: 101, message: "OTHER TEXT", js8: {cq: false, complete: true} }
 ];
 nodes.filter.value = "cq";
+feed.render(js8Records.slice(0, 1), js8State);
+assert.match(js8.meta.textContent, /1 frame$/);
 feed.render(js8Records, js8State);
+assert.match(js8.meta.textContent, /2 frames$/);
 assert.equal(js8.body.children.length, 1);
 assert(js8.body.children[0].classList.has("cq"));
 nodes.filter.value = "all";

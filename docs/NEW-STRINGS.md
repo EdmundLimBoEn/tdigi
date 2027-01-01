@@ -5,7 +5,8 @@
 | Context | English placeholder |
 | --- | --- |
 | Mode pane | {mode} period / All / Even / Odd / EVEN / ODD / E / O / {time} UTC · {period} / No messages in this period. |
-| Period summary | {count} decode / {count} decodes · {new} new DXCC · {rare} rare · Median {km} km / — |
+| Period summary | {count} decode / {count} decodes · {new} new DXCC · {rare} rare · Median {km} km |
+| JS8Call pane | {count} frame / {count} frames |
 | Summary help | New DXCC counts first appearances in this pane. Rarity is unavailable. Median uses known distances only. |
 | Message editing | Prepare reply / CQ period / Auto · quieter / Even / Odd |
 | Transmission declined | Wait for a live decode of this station on the current dial and mode. / Only CQ can use a manual transmit period. / The station changed periods. Review the reply before sending. |

@@ -333,7 +333,7 @@ label[for=websdr-opt-in] { display:flex;align-items:center;gap:8px; }
 .pane .rows { flex:1;height:auto; }
 .pane .decode-table:has(tbody:empty) { display:none; }
 .pane[data-relevant=false] { flex:0 0 auto; }
-.pane[data-relevant=false] .rows { display:none; }
+.pane[data-relevant=false] :is(.rows,.period-stats,.period-filter) { display:none; }
 .pane .ph { background:var(--bg1); }
 .ph .meta { min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
 .period-filter { padding:3px 8px;min-width:74px; }
