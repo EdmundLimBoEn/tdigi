@@ -167,7 +167,7 @@ def assert_layout(data, expected_slices, expected_band):
         whole, fraction = f'{marker["dialHz"] / 1e6:.6f}'.split(".")
         assert marker["label"] == marker["mode"] + " " + whole + "." + fraction.rstrip("0").ljust(3, "0"), marker
     for panel in layout["panels"]:
-        assert panel["headers"] == pane_columns(panel["mode"]), panel
+        assert panel["headers"] == (pane_columns(panel["mode"]) if panel["rows"] else []), panel
         assert all(row["mode"] == panel["mode"] for row in panel["rows"]), panel
         for row in panel["rows"]:
             observed, = [r for r in data["rows"] if r["cells"][-1] == row["message"]]
@@ -393,6 +393,7 @@ if (tmp / "examples" / "js8.yaml").exists():
     panel, = [p for p in js8["layout"]["panels"] if p["mode"] == "JS8Call"]
     assert panel["active"] == "false" and panel["headers"] == pane_columns(panel["mode"]), panel
     assert panel["rows"][0]["message"] == js8_expected, panel
+    assert panel["rows"][0]["marker"] == {"even":"E","odd":"O"}[record["period"]], panel
 
     # One IQ capture drives both JT9 workers, JS8 and five streaming channels.
     composite = run("a2-composite.yaml", "a2-composite.json", capture="tdigi-a2-composite.png")

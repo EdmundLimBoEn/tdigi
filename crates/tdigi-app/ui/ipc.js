@@ -898,7 +898,7 @@ async function settingsCheckpoint(stage, observation = {}) {
       ...observation, preferences, drawer:el("drawer").open, tab:drawer.preferences.activeTab,
       panes:Object.fromEntries([...feed.panels.values()].map(({pane}) =>
         [pane.dataset.mode,{hidden:pane.hidden,width:Math.round(pane.getBoundingClientRect().width)}])),
-      rows:[...el("panels").querySelectorAll(".row")].map(row => ({
+      rows:[...el("panels").querySelectorAll(".pane .row")].map(row => ({
         pane:row.closest(".pane")?.dataset.mode, message:row.querySelector(".message")?.textContent, mode:row.dataset.mode, highlight:row.dataset.highlight, award:row.dataset.award,
         selected:row.getAttribute("aria-selected") === "true",
         background:getComputedStyle(row).backgroundColor, color:getComputedStyle(row).color,
