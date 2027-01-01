@@ -789,8 +789,14 @@ mod tests {
                     .count();
                 let stats = sink.stats();
                 assert_eq!(stats.underrun_events, starved as u64);
+                let onset = played
+                    .iter()
+                    .position(|sample| sample.abs() > 0.01)
+                    .unwrap();
+                // The first burst arrives after acquiring 64 ms of IQ.
+                let onset_ms = 64.0 + onset as f64 * 1000.0 / f64::from(RATE);
                 eprintln!(
-                    "jitter={jitter} period={period} starved={starved} missing={} dropped={} jumps={jumps} quiet_ms={quiet}",
+                    "jitter={jitter} period={period} onset_ms={onset_ms:.2} starved={starved} missing={} dropped={} jumps={jumps} quiet_ms={quiet}",
                     stats.underruns, stats.dropped_frames
                 );
                 if starved + jumps + quiet > 0 || stats.dropped_frames > 0 {

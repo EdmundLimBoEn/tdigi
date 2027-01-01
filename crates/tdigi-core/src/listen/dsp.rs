@@ -157,8 +157,7 @@ fn lowpass_taps(length: usize, cutoff: f64, rate: u32) -> Vec<f32> {
 
 struct ChannelFilter {
     taps: Vec<Complex32>,
-    ring: Vec<Complex32>,
-    index: usize,
+    history: Vec<[f32; 2]>,
     symmetric: bool,
 }
 
@@ -180,10 +179,11 @@ impl ChannelFilter {
                 Complex32::from_polar(tap, (TAU * center * n / f64::from(rate)) as f32)
             })
             .collect();
+        let mut history = Vec::with_capacity(2 * (length - 1));
+        history.resize(length - 1, [0.0; 2]);
         Self {
             taps,
-            ring: vec![Complex32::default(); length],
-            index: 0,
+            history,
             symmetric: center == 0.0,
         }
     }
@@ -192,30 +192,31 @@ impl ChannelFilter {
         self.taps.len() / 2
     }
 
-    fn push(&mut self, sample: Complex32) -> Complex32 {
-        self.ring[self.index] = sample;
-        let history = self.ring[..=self.index]
-            .iter()
-            .rev()
-            .chain(self.ring[self.index + 1..].iter().rev());
-        let mut re = 0.0;
-        let mut im = 0.0;
-        if self.symmetric {
-            for (tap, x) in self.taps.iter().zip(history) {
-                re += tap.re * x.re;
-                im += tap.re * x.im;
-            }
-        } else {
-            for (tap, x) in self.taps.iter().zip(history) {
-                re += tap.re * x.re - tap.im * x.im;
-                im += tap.re * x.im + tap.im * x.re;
+    fn process(&mut self, input: &[[f32; 2]], output: &mut [Complex32]) {
+        let keep = self.taps.len() - 1;
+        if self.history.len() + input.len() > self.history.capacity() {
+            let start = self.history.len() - keep;
+            self.history.copy_within(start.., 0);
+            self.history.truncate(keep);
+        }
+        self.history.extend_from_slice(input);
+        output.fill(Complex32::default());
+        // Keep the tap order for each sample, but accumulate adjacent outputs
+        // together so the compiler can vectorize the complex multiply-adds.
+        let windows = self.history.windows(input.len()).rev();
+        for (tap, inputs) in self.taps.iter().zip(windows) {
+            if self.symmetric {
+                for (out, &[re, im]) in output.iter_mut().zip(inputs) {
+                    out.re += tap.re * re;
+                    out.im += tap.re * im;
+                }
+            } else {
+                for (out, &[re, im]) in output.iter_mut().zip(inputs) {
+                    out.re += tap.re * re - tap.im * im;
+                    out.im += tap.re * im + tap.im * re;
+                }
             }
         }
-        self.index += 1;
-        if self.index == self.ring.len() {
-            self.index = 0;
-        }
-        Complex32::new(re, im)
     }
 }
 
@@ -482,12 +483,14 @@ impl Demodulator {
         }
         self.pcm_ready.clear();
         const AUDIO_BLOCK: usize = 64;
+        let mut channel_block = [Complex32::default(); AUDIO_BLOCK];
         let mut audio_block = [0.0; AUDIO_BLOCK];
         let mut power_block = [0.0; AUDIO_BLOCK];
         for block in self.iq_ready.chunks(AUDIO_BLOCK) {
             let samples = &mut audio_block[..block.len()];
-            for (i, &[re, im]) in block.iter().enumerate() {
-                let z = self.channel_filter.push(Complex32::new(re, im));
+            let channel = &mut channel_block[..block.len()];
+            self.channel_filter.process(block, channel);
+            for (i, &z) in channel.iter().enumerate() {
                 let detected = match self.plan.mode {
                     ListenMode::Am => z.norm(),
                     ListenMode::Usb | ListenMode::Lsb => z.re,
@@ -552,6 +555,49 @@ impl Demodulator {
 #[cfg(test)]
 mod filter_tests {
     use super::*;
+
+    #[test]
+    fn channel_fir_matches_direct_convolution_for_irregular_reads() {
+        for mode in [
+            ListenMode::Usb,
+            ListenMode::Lsb,
+            ListenMode::Cw,
+            ListenMode::Am,
+            ListenMode::Nfm,
+            ListenMode::Wfm,
+        ] {
+            let mut filter =
+                ChannelFilter::new(VfoPlan::new(14_000_000, mode), mode.channel_rate(256_000));
+            let len = filter.taps.len();
+            let input: Vec<_> = (0..3 * len)
+                .map(|n| {
+                    [
+                        (n * 73 % 997) as f32 / 499.0 - 1.0,
+                        (n * 37 % 241) as f32 / 121.0 - 1.0,
+                    ]
+                })
+                .chain(std::iter::repeat_n([0.0; 2], len))
+                .collect();
+            let mut actual = vec![Complex32::default(); input.len()];
+            let mut start = 0;
+            for size in [1, 64, 17, 3, 60, 2, 63].into_iter().cycle() {
+                let end = (start + size).min(actual.len());
+                filter.process(&input[start..end], &mut actual[start..end]);
+                if end == actual.len() {
+                    break;
+                }
+                start = end;
+            }
+            for (n, &out) in actual.iter().enumerate() {
+                let mut expected = Complex32::default();
+                for (lag, &tap) in filter.taps.iter().take(n + 1).enumerate() {
+                    let [re, im] = input[n - lag];
+                    expected += tap * Complex32::new(re, im);
+                }
+                assert_eq!(out, expected, "{mode:?} sample {n}");
+            }
+        }
+    }
 
     #[test]
     fn audio_fir_matches_causal_convolution_across_blocks() {

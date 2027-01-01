@@ -7,7 +7,7 @@ use crate::{
     cw::{CwDecoder, CwEvent},
     decoder::{Depth, Jt9Backend, Mode, Provenance, probe_executable_cancellable},
     radio::RfFootprint,
-    slice::{AudioBlock, UsbSlice},
+    slice::{AudioBlock, UsbSlice, ValidatedIq},
     slot::{Slot, SlotFramer},
     source::{GapKind, IqSource, ReadOutcome, SourceInfo},
     spectrum::{BINS, Spectrum},
@@ -1826,6 +1826,8 @@ impl Session {
                                 .first_index
                                 .checked_sub(segment_first)
                                 .ok_or("IQ index precedes the current continuous segment")?;
+                            let block = Arc::new(block);
+                            let validated = ValidatedIq::new(&block)?;
                             progress
                                 .captured_samples
                                 .fetch_add(block.samples.len() as u64, Relaxed);
@@ -1835,7 +1837,6 @@ impl Session {
                                 let info = source.info();
                                 spectrum.push(&block.samples, |row| observer(info, Some(row)));
                             }
-                            let block = Arc::new(block);
                             if !source.is_audio() {
                                 crate::recording::iq(&slices[0].name, source.info(), &block);
                             }
@@ -1848,7 +1849,7 @@ impl Session {
                                 if slice.paused.is_some() {
                                     continue;
                                 }
-                                let Some(audio) = slice.slice.push(&block)? else {
+                                let Some(audio) = slice.slice.push_validated(validated)? else {
                                     continue;
                                 };
                                 let slots = slice.audio(audio, queue, live, cancel, progress)?;
@@ -3532,6 +3533,29 @@ echo '<DecodeFinished> 0 0 0'
             live,
             error: Some(error),
         })
+    }
+
+    #[test]
+    fn invalid_shared_iq_never_reaches_capture_or_either_decoder() {
+        let dir = tempfile::tempdir().unwrap();
+        let decoder = capture_wavs(dir.path());
+        for bad in [f32::NAN, f32::INFINITY, f32::MAX] {
+            let mut samples = vec![Complex32::default(); 180_000];
+            samples.last_mut().unwrap().im = bad;
+            let session = Session::new_multi(
+                fails_after(samples, false, "unexpected second read".into()),
+                &test_slices(),
+                &decoder,
+            )
+            .unwrap();
+            let progress = session.progress();
+            let error = session
+                .run(&Cancel::new(), |_| panic!("unexpected decode"))
+                .unwrap_err();
+            assert!(error.to_string().contains("IQ sample"), "{error}");
+            assert_eq!(progress.snapshot().captured_samples, 0);
+            assert_eq!(progress.snapshot().slots_decoded, 0);
+        }
     }
 
     #[test]
