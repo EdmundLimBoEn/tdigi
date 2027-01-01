@@ -346,6 +346,84 @@ mod tests {
     }
 
     #[test]
+    fn audio_loss_and_disconnected_release_require_a_confirmed_retry() {
+        use crate::{
+            radio::interfaces::{TxAudioSink, TxAudioStop},
+            transmit::controller::{Controller, UnconfirmedOutput},
+        };
+        use std::sync::atomic::AtomicBool;
+
+        struct Output(Arc<AtomicBool>);
+        impl TxAudioStop for Output {
+            fn mute(&self) {
+                self.0.store(true, Ordering::Release);
+            }
+            fn stop(&self, _: Instant) -> Result<()> {
+                Ok(())
+            }
+        }
+        impl TxAudioSink for Output {
+            fn rate_hz(&self) -> u32 {
+                12_000
+            }
+            fn stop_handle(&self) -> Arc<dyn TxAudioStop> {
+                Arc::new(Output(self.0.clone()))
+            }
+            fn write_audio(&mut self, _: &[f32], _: &Cancel, _: Instant) -> Result<()> {
+                assert!(!self.0.load(Ordering::Acquire));
+                Err("audio device removed".into())
+            }
+            fn finish(&mut self, _: &Cancel, _: Instant) -> Result<()> {
+                unreachable!()
+            }
+            fn abort(&mut self, _: Instant) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ptt = RigctldPtt::new(listener.local_addr().unwrap()).unwrap();
+        let muted = Arc::new(AtomicBool::new(false));
+        let mut sink = Output(muted.clone());
+        let server = thread::spawn(move || {
+            // Startup, key, lost OFF acknowledgement, Stop retry, drop.
+            for (index, command) in ["T 0\n", "T 1\n", "T 0\n", "T 0\n", "T 0\n"]
+                .iter()
+                .enumerate()
+            {
+                let (mut socket, line) = receive_command(&listener);
+                assert_eq!(line, *command);
+                if index == 2 {
+                    assert!(muted.load(Ordering::Acquire));
+                    continue;
+                }
+                socket.write_all(b"RPRT 0\n").unwrap();
+            }
+        });
+        let controller = Controller::new(Arc::new(ptt), Duration::from_secs(3)).unwrap();
+        let mut settings = crate::settings::Settings::default();
+        settings.transmit.enabled = true;
+        settings.station.call = "K0EDL".into();
+        controller.enable(&settings).unwrap();
+        let start = Instant::now() + Duration::from_millis(200);
+        assert_eq!(
+            controller
+                .transmit(&mut sink, &[0.25; 120], start)
+                .unwrap_err()
+                .to_string(),
+            "audio device removed"
+        );
+        assert_eq!(controller.output_status().1, Some(UnconfirmedOutput::Ptt));
+        assert!(controller.reset_fault().is_err());
+        assert!(controller.enable(&settings).is_err());
+        controller.stop().unwrap();
+        assert_eq!(controller.output_status().1, None);
+        controller.reset_fault().unwrap();
+        drop(controller);
+        server.join().unwrap();
+    }
+
+    #[test]
     fn matching_rig_dial_can_key_and_release() {
         for vfo in ["VFOB", "currVFO", "MainA", "SubB"] {
             let (result, commands) = check_dial(

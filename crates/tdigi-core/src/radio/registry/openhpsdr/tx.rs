@@ -67,9 +67,13 @@ impl PttControl for Handle {
         })
     }
     fn key(&self, permit: PttPermit, deadline: Instant) -> Result<()> {
+        self.key_with_cancel(permit, deadline, &Cancel::new())
+    }
+    fn key_with_cancel(&self, permit: PttPermit, deadline: Instant, cancel: &Cancel) -> Result<()> {
         let mut l = self.link.lock().unwrap();
         check(deadline)?;
-        if l.lease != Some(self.id)
+        if cancel.is_cancelled()
+            || l.lease != Some(self.id)
             || l.keyed
             || permit.controller_id != self.id
             || l.last_rx.elapsed() > Duration::from_millis(500)

@@ -39,7 +39,7 @@ pub(super) struct Status {
     pub mode: Option<String>,
     pub dax: Option<u8>,
     pub tx: bool,
-    pub xit: bool,
+    pub xit_off: bool,
     pub tx_dax: bool,
     pub tx_freq: Option<u64>,
     pub interlock: String,
@@ -129,7 +129,7 @@ impl Control {
                     s.tx = v == "1";
                 }
                 if let Some(v) = field(body, "xit_on") {
-                    s.xit = v != "0";
+                    s.xit_off = v == "0";
                 }
             }
             Some("display") if parts.next() == Some("pan") && self.kind == "dax_iq" => {

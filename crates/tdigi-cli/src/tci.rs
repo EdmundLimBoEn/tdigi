@@ -14,7 +14,7 @@ use tdigi_core::{
         tci::{Client, Settings, Stream, Transmitter},
     },
     settings::{TransmitParity, TransmitPtt, transmit_band_allowed},
-    transmit::{Parity, StandardMessage, WaveEncoder, controller::Controller, schedule_slot},
+    transmit::{Parity, WaveEncoder, controller::Controller, schedule_slot},
 };
 use time::OffsetDateTime;
 
@@ -100,22 +100,20 @@ impl Send {
         {
             return Err("Check the TCI transmit profile, station call and band.".into());
         }
-        let message = StandardMessage::parse(&self.message)?;
-        if message.sender() != profile.station.call {
-            return Err(
-                "The sending callsign must match station.call in the settings file.".into(),
-            );
-        }
+        let message = crate::tx_message(&self.message, &profile.station.call)?;
         tdigi_core::callsigns::Callsigns::open().remember_message(message.as_str());
         let settings =
             Settings::from_source(profile.source.as_ref().ok_or("Select a TCI source.")?)?;
         let radio = Transmitter::new(settings, self.frequency)?;
-        let controller = Arc::new(Controller::new(
-            radio.clone(),
-            Duration::from_secs(tx.watchdog_seconds.into()),
-        )?);
-        controller.enable(&profile)?;
         let cancel = Cancel::new();
+        let controller = Arc::new(
+            Controller::new(
+                radio.clone(),
+                Duration::from_secs(tx.watchdog_seconds.into()),
+            )?
+            .with_parent_cancel(cancel.clone()),
+        );
+        controller.enable(&profile)?;
         let interrupt = cancel.clone();
         let stop = controller.clone();
         ctrlc::set_handler(move || {
@@ -146,7 +144,7 @@ impl Send {
             "TCI transmission scheduled. Press Ctrl+C to stop."
         );
         let result = controller.transmit(&mut radio.output(), &samples, schedule.audio_start);
-        controller.stop()?;
+        crate::stop_tx(&controller)?;
         result
     }
 }

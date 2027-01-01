@@ -41,7 +41,7 @@ const listener = new ListenControls(scope, invoke, () => state, render);
 const spots = new Spots(history, listener, invoke);
 const tx = new TransmitControls(invoke, el("tx-state"), el("tx-watchdog"), [el("tx-stop"), el("tx-stop-dialog")]);
 el("tx-arm").onclick = async () => {
-  if (!state || scope.radioScope) return;
+  if (!state || el("tx-arm").hidden) return;
   const mode = state.sessionRequested?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode)
     && (state.sessionRequested.source !== "openhpsdr" || slice.offsetHz === 0))?.mode;
   if (mode) await tx.arm(state.configRevision, state.sessionId, mode, () => window.confirm(TX_TEXT.licenceConfirmation));
@@ -285,7 +285,7 @@ function render(snapshot) {
   kiwiSlices.update(state);
   document.querySelector("section.scope").hidden = !el("kiwi-slices").hidden;
   scope.update(state);
-  el("tx-arm").hidden = scope.radioScope;
+  el("tx-arm").hidden = scope.radioScope || displayPlan(state)?.source === "ic7760-iq";
   el("radio-scope-label").hidden = !scope.radioScope;
   for (const id of ["zoom-in", "zoom-out", "scope-full"]) el(id).hidden = scope.radioScope;
   text("metrics-kind", scope.radioScope ? "Scope" : "IQ");

@@ -1,6 +1,6 @@
 use super::{Rpc, valid_address};
 use crate::{
-    Result,
+    Cancel, Result,
     radio::interfaces::{
         PttControl, PttControllerId, PttKind, PttPermit, allocate_ptt_controller_id,
     },
@@ -74,12 +74,15 @@ impl PttControl for FlrigPtt {
         })
     }
     fn key(&self, permit: PttPermit, deadline: Instant) -> Result<()> {
+        self.key_with_cancel(permit, deadline, &Cancel::new())
+    }
+    fn key_with_cancel(&self, permit: PttPermit, deadline: Instant, cancel: &Cancel) -> Result<()> {
         let _guard = self.lock(deadline)?;
         self.check(permit)?;
         let rpc = Rpc {
             address: self.address,
             deadline,
-            cancel: None,
+            cancel: Some(cancel),
         };
         rpc.probe()?;
         if rpc.flag("get_split")? || rpc.frequency()? != self.dial {

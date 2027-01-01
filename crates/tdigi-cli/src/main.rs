@@ -1009,6 +1009,20 @@ fn log_source(
     Ok(())
 }
 
+fn tx_message(input: &str, station_call: &str) -> Result<tdigi_core::transmit::StandardMessage> {
+    let message = tdigi_core::transmit::StandardMessage::parse(input)?;
+    if message.sender() != station_call {
+        return Err("The sending callsign must match station.call in the settings file.".into());
+    }
+    Ok(message)
+}
+
+fn stop_tx(controller: &tdigi_core::transmit::controller::Controller) -> Result<()> {
+    controller.stop().map_err(|error| {
+        format!("Transmit stop not confirmed. Check PTT on the radio. {error}").into()
+    })
+}
+
 fn openhpsdr_tx(
     path: &std::path::Path,
     message: &str,
@@ -1019,9 +1033,7 @@ fn openhpsdr_tx(
     use tdigi_core::{
         radio::registry::openhpsdr::Waveform,
         settings::{TransmitParity, TransmitPtt, transmit_band_allowed},
-        transmit::{
-            Parity, StandardMessage, WaveEncoder, controller::Controller, schedule_slot, text,
-        },
+        transmit::{Parity, WaveEncoder, controller::Controller, schedule_slot, text},
     };
     let settings = Settings::load(path, true)?;
     let config = settings.runtime()?;
@@ -1052,7 +1064,7 @@ fn openhpsdr_tx(
     let cancel = Cancel::new();
     let interrupt = cancel.clone();
     ctrlc::set_handler(move || interrupt.cancel())?;
-    let message = StandardMessage::parse(message)?;
+    let message = tx_message(message, &settings.station.call)?;
     tdigi_core::callsigns::Callsigns::open().remember_message(message.as_str());
     let samples =
         WaveEncoder::new(jt9)?.encode(mode, &message, tx.offset_hz.into(), tx.level, &cancel)?;
@@ -1061,7 +1073,8 @@ fn openhpsdr_tx(
         .ptt_provider()
         .ok_or(text::PTT_UNAVAILABLE)?
         .acquire_iq(*freq_hz as u64)?;
-    let controller = Controller::new(ptt, Duration::from_secs(tx.watchdog_seconds.into()))?;
+    let controller = Controller::new(ptt, Duration::from_secs(tx.watchdog_seconds.into()))?
+        .with_parent_cancel(cancel.clone());
     controller.enable(&settings)?;
     std::thread::scope(|scope| {
         let worker = scope.spawn(|| {
@@ -1070,7 +1083,8 @@ fn openhpsdr_tx(
                     break;
                 }
             }
-            controller.stop()
+            cancel.cancel();
+            stop_tx(&controller)
         });
         let result = (|| {
             let mut sink = Waveform::prepare(iq, &samples)?;

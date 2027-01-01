@@ -224,6 +224,12 @@ fn hl2_requires_permit_and_encodes_stereo_tx_after_silent_audio() {
     let permit = ptt.prepare_key().unwrap();
     ptt.release(end).unwrap();
     assert!(ptt.key(permit, end).is_err());
+    let cancelled = Cancel::new();
+    cancelled.cancel();
+    assert!(
+        ptt.key_with_cancel(ptt.prepare_key().unwrap(), end, &cancelled)
+            .is_err()
+    );
     let data = [Complex32::new(0.5, -1.)];
     assert!(sink.write_iq(&data, &c, end).is_err());
     ptt.key(ptt.prepare_key().unwrap(), end).unwrap();

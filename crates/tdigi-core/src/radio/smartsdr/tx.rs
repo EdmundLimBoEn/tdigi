@@ -97,7 +97,7 @@ impl Key {
         let s = &c.status;
         if self.stopped.load(Ordering::Acquire)
             || !s.tx
-            || s.xit
+            || !s.xit_off
             || s.frequency != Some(self.dial)
             || s.tx_freq != Some(self.dial)
             || s.dax != Some(self.channel)
@@ -142,10 +142,17 @@ impl PttControl for Key {
         })
     }
     fn key(&self, permit: PttPermit, deadline: Instant) -> Result<()> {
+        self.key_with_cancel(permit, deadline, &Cancel::new())
+    }
+    fn key_with_cancel(&self, permit: PttPermit, deadline: Instant, cancel: &Cancel) -> Result<()> {
         let mut c = self.lock(deadline)?;
+        if cancel.is_cancelled() {
+            return Err(STOP.into());
+        }
         c.until("ping", deadline)?;
         self.check(&c)?;
-        if c.status.interlock != "READY"
+        if cancel.is_cancelled()
+            || c.status.interlock != "READY"
             || permit.controller_id != self.id
             || self.generation.load(Ordering::Acquire) != permit.generation
             || self.attempted.swap(true, Ordering::AcqRel)
@@ -161,10 +168,13 @@ impl PttControl for Key {
     }
     fn release(&self, deadline: Instant) -> Result<()> {
         self.generation.fetch_add(1, Ordering::AcqRel);
-        self.stopped.store(true, Ordering::Release);
-        self.keyed.store(false, Ordering::Release);
-        let mut c = self.lock(deadline)?;
         if self.attempted.load(Ordering::Acquire) {
+            self.mute();
+        }
+        let mut c = self.lock(deadline)?;
+        // Controller initialization also releases PTT, before the first permit.
+        if self.attempted.load(Ordering::Acquire) {
+            self.mute();
             c.status.interlock.clear();
             c.until("xmit 0", deadline)?;
             Self::wait(&mut c, false, deadline)?;
@@ -181,7 +191,12 @@ impl Drop for Key {
     }
 }
 impl TxAudioStop for Key {
+    fn mute(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.keyed.store(false, Ordering::Release);
+    }
     fn stop(&self, deadline: Instant) -> Result<()> {
+        self.mute();
         self.release(deadline)
     }
 }

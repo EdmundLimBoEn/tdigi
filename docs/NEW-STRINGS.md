@@ -134,6 +134,8 @@ Working English placeholders for Edmund to revise. Defined in `crates/tdigi-core
 | `tx.ptt_unavailable` | PTT unavailable. Check the PTT settings. | The selected PTT backend is not available. |
 | `tx.unsupported_mode` | This mode cannot transmit. | The requested mode has no transmit encoder. |
 | `tx.invalid_message` | This message cannot be sent in this mode. | The message cannot be encoded as a supported standard message. |
+| `tx.cli_sender_mismatch` | The sending callsign must match station.call in the settings file. | Both `openhpsdr-tx` and `tci-send` check the normalized sender before encoding. |
+| `tx.cli_stop_unconfirmed` | Transmit stop not confirmed. Check PTT on the radio. | Both CLI send commands show this before the error if Stop fails. |
 | `tx.sender_mismatch` | The sending callsign must match My Call in Station Details. | The desktop Send command rejected a different sender or a mismatched /P or /R suffix. |
 | `tx.preparing` | Preparing transmission | The application is preparing a transmission. |
 | `tx.failed` | Transmission failed. | The transmission failed before completion. |

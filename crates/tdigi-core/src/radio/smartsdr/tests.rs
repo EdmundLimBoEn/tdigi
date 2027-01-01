@@ -107,7 +107,7 @@ fn mock_with(
     wrong_dial: bool,
     respond: impl FnMut(&str) -> bool + Send + 'static,
 ) -> (SocketAddr, thread::JoinHandle<Vec<String>>) {
-    mock_radio(tx, wrong_dial, Some("READY"), None, respond)
+    mock_radio(tx, wrong_dial, Some("READY"), None, "xit_on=0", respond)
 }
 
 fn mock_interlock(
@@ -116,7 +116,7 @@ fn mock_interlock(
     initial: Option<&'static str>,
     key_after: Option<&'static str>,
 ) -> (SocketAddr, thread::JoinHandle<Vec<String>>) {
-    mock_radio(tx, wrong_dial, initial, key_after, |_| true)
+    mock_radio(tx, wrong_dial, initial, key_after, "xit_on=0", |_| true)
 }
 
 fn mock_radio(
@@ -124,6 +124,7 @@ fn mock_radio(
     wrong_dial: bool,
     initial: Option<&'static str>,
     key_after: Option<&'static str>,
+    xit: &'static str,
     mut respond: impl FnMut(&str) -> bool + Send + 'static,
 ) -> (SocketAddr, thread::JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -164,7 +165,7 @@ fn mock_radio(
                 "sub slice all" => {
                     let freq = if tx { "14.074000" } else { "7.074000" };
                     write!(tcp, "S0|slice 2 RF_fre").unwrap();
-                    writeln!(tcp,"quency={freq} mode=USB tx=1 dax=1 xit_on=0\r\nS0|slice 0 RF_frequency=3.573000 mode=LSB").unwrap();
+                    writeln!(tcp,"quency={freq} mode=USB tx=1 dax=1 {xit}\r\nS0|slice 0 RF_frequency=3.573000 mode=LSB").unwrap();
                 }
                 "sub radio all" => {
                     if let Some(state) = initial {
@@ -493,18 +494,30 @@ fn keyed_audio_reaches_udp_and_release_invalidates_permit() {
     let mut radio = tx::Provider(settings(addr, true), 14074000)
         .acquire_audio_with_clock(14074000, &samples, audio_clock(Duration::from_millis(3)))
         .unwrap();
-    let permit = radio.ptt.prepare_key().unwrap();
     let end = Instant::now() + Duration::from_secs(1);
+    let permit = radio.ptt.prepare_key().unwrap();
     assert!(
         radio
             .audio
             .write_audio(&samples, &Cancel::new(), end)
             .is_err()
     );
-    radio.ptt.key(permit, end).unwrap();
-    let cancel = Cancel::new();
-    radio.audio.write_audio(&samples, &cancel, end).unwrap();
-    radio.audio.finish(&cancel, end).unwrap();
+    let controller =
+        crate::transmit::controller::Controller::new(radio.ptt.clone(), Duration::from_secs(3))
+            .unwrap();
+    let mut profile = crate::settings::Settings::default();
+    profile.transmit.enabled = true;
+    profile.station.call = "K0EDL".into();
+    controller.enable(&profile).unwrap();
+    controller
+        .transmit(
+            radio.audio.as_mut(),
+            &samples,
+            Instant::now() + Duration::from_millis(200),
+        )
+        .unwrap();
+    assert!(radio.ptt.prepare_key().is_err());
+    drop(controller);
     let mut data = [0; 1500];
     for i in 0..2 {
         assert_eq!(udp.recv(&mut data).unwrap(), 1052);
@@ -545,6 +558,56 @@ fn late_audio_is_rejected_even_with_time_left_before_the_deadline() {
     drop(radio);
     worker.join().unwrap();
 }
+#[test]
+fn capture_loss_during_preflight_cannot_key() {
+    let cancel = Cancel::new();
+    let loss = cancel.clone();
+    let (addr, worker) = mock_with(true, false, move |cmd| {
+        if cmd == "ping" {
+            loss.cancel();
+        }
+        true
+    });
+    let radio = tx::Provider(settings(addr, true), 14074000)
+        .acquire_audio(14074000, &[0.25; 32])
+        .unwrap();
+    assert!(!cancel.is_cancelled());
+    assert!(
+        radio
+            .ptt
+            .key_with_cancel(
+                radio.ptt.prepare_key().unwrap(),
+                Instant::now() + Duration::from_secs(2),
+                &cancel
+            )
+            .is_err()
+    );
+    assert!(cancel.is_cancelled());
+    drop(radio);
+    assert!(!worker.join().unwrap().iter().any(|s| s.starts_with("xmit")));
+}
+
+#[test]
+fn missing_active_or_invalid_xit_cannot_key() {
+    for xit in ["", "xit_on=1", "xit_on=?"] {
+        let (addr, worker) = mock_radio(true, false, Some("READY"), None, xit, |_| true);
+        let radio = tx::Provider(settings(addr, true), 14074000)
+            .acquire_audio(14074000, &[0.25; 32])
+            .unwrap();
+        assert!(
+            radio
+                .ptt
+                .key(
+                    radio.ptt.prepare_key().unwrap(),
+                    Instant::now() + Duration::from_secs(2)
+                )
+                .is_err()
+        );
+        drop(radio);
+        assert!(!worker.join().unwrap().iter().any(|s| s.starts_with("xmit")));
+    }
+}
+
 #[test]
 fn wrong_tx_frequency_cannot_key() {
     let (addr, worker) = mock(true, true);

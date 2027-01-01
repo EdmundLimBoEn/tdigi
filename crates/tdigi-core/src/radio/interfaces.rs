@@ -212,6 +212,10 @@ pub trait TxAudioSink: Send {
 /// establish that, it must return an error and the output state is unknown.
 /// A new transmission requires a new sink. Stop must finish by its deadline.
 pub trait TxAudioStop: Send + Sync {
+    /// Silence autonomous callbacks before PTT release. Must never block.
+    /// The subsequent stop still has to confirm teardown.
+    fn mute(&self) {}
+
     fn stop(&self, deadline: Instant) -> Result<()>;
 }
 

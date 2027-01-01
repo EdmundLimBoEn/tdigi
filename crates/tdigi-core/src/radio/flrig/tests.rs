@@ -18,6 +18,13 @@ const ON: Step = ("get_ptt", "", "<int>1</int>");
 const TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) fn server(steps: Vec<Step>) -> (SocketAddr, thread::JoinHandle<()>) {
+    server_with(steps, |_| {})
+}
+
+fn server_with(
+    steps: Vec<Step>,
+    before_last_chunk: impl Fn(&str) + Send + 'static,
+) -> (SocketAddr, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let handle = thread::spawn(move || {
@@ -80,7 +87,11 @@ pub(crate) fn server(steps: Vec<Step>) -> (SocketAddr, thread::JoinHandle<()>) {
                 body.len()
             )
             .unwrap();
-            for part in body.as_bytes().chunks(37) {
+            let mut parts = body.as_bytes().chunks(37).peekable();
+            while let Some(part) = parts.next() {
+                if parts.peek().is_none() {
+                    before_last_chunk(method);
+                }
                 socket.write_all(part).unwrap();
             }
         }
@@ -136,6 +147,32 @@ fn ptt_checks_dial_and_readback_and_invalidates_old_permits() {
             .to_string()
             .contains("superseded")
     );
+    handle.join().unwrap();
+}
+
+#[test]
+fn loss_during_dial_read_blocks_key_but_permits_release() {
+    let cancel = crate::Cancel::new();
+    let loss = cancel.clone();
+    let (address, handle) = server_with(
+        vec![ONLINE, SIMPLEX, DIAL, RELEASE, OFF, ONLINE],
+        move |method| {
+            if method == "get_vfo" {
+                loss.cancel();
+            }
+        },
+    );
+    let ptt = FlrigPtt::for_dial(address, 14_074_000).unwrap();
+    assert!(
+        ptt.key_with_cancel(
+            ptt.prepare_key().unwrap(),
+            Instant::now() + TIMEOUT,
+            &cancel
+        )
+        .is_err()
+    );
+    assert!(cancel.is_cancelled());
+    ptt.release(Instant::now() + TIMEOUT).unwrap();
     handle.join().unwrap();
 }
 

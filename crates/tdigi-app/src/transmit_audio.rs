@@ -24,7 +24,7 @@ struct Shared {
     playback: Playback,
     stopped: AtomicBool,
     drained: AtomicBool,
-    failed: AtomicBool,
+    cancel: Cancel,
     drain_nanos: AtomicU64,
     stop: mpsc::Sender<()>,
     closed: Mutex<bool>,
@@ -32,17 +32,22 @@ struct Shared {
 }
 
 impl Shared {
-    fn new(samples: Vec<f32>, stop: mpsc::Sender<()>) -> Result<Self> {
+    fn new(samples: Vec<f32>, stop: mpsc::Sender<()>, cancel: Cancel) -> Result<Self> {
         Ok(Self {
             playback: Playback::new(samples)?,
             stopped: AtomicBool::new(false),
             drained: AtomicBool::new(false),
-            failed: AtomicBool::new(false),
+            cancel,
             drain_nanos: AtomicU64::new(0),
             stop,
             closed: Mutex::new(false),
             closed_signal: Condvar::new(),
         })
+    }
+
+    fn fail(&self) {
+        self.playback.stop();
+        self.cancel.cancel();
     }
 
     fn mark_closed(&self) {
@@ -55,9 +60,13 @@ impl Shared {
 }
 
 impl TxAudioStop for Shared {
-    fn stop(&self, deadline: Instant) -> Result<()> {
+    fn mute(&self) {
         self.stopped.store(true, Ordering::Release);
         self.playback.stop();
+    }
+
+    fn stop(&self, deadline: Instant) -> Result<()> {
+        self.mute();
         let _ = self.stop.send(());
         let mut closed = self
             .closed
@@ -90,14 +99,14 @@ pub struct CpalTxSink {
 
 impl CpalTxSink {
     /// Open and pre-render audio before the radio is keyed.
-    pub fn open(device_id: String, samples: Vec<f32>) -> Result<Self> {
+    pub fn open(device_id: String, samples: Vec<f32>, cancel: Cancel) -> Result<Self> {
         let original = samples.clone();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let (stop_tx, stop_rx) = mpsc::channel();
         thread::Builder::new()
             .name("tx-audio".into())
             .spawn(move || {
-                let result = open_stream(&device_id, &samples, stop_tx);
+                let result = open_stream(&device_id, &samples, stop_tx, cancel);
                 match result {
                     Ok((shared, stream)) => {
                         if ready_tx.send(Ok(shared.clone())).is_ok() {
@@ -123,7 +132,7 @@ impl CpalTxSink {
     ) -> Result<()> {
         controller.transmit(self, samples, start_at)?;
         // A callback can fail during stream teardown even when release was confirmed.
-        if self.shared.failed.load(Ordering::Acquire) {
+        if self.shared.cancel.is_cancelled() {
             return Err(text::FAILED.into());
         }
         Ok(())
@@ -141,7 +150,7 @@ impl TxAudioSink for CpalTxSink {
         if cancel.is_cancelled()
             || Instant::now() >= deadline
             || self.shared.stopped.load(Ordering::Acquire)
-            || self.shared.failed.load(Ordering::Acquire)
+            || self.shared.cancel.is_cancelled()
             || samples != self.original
         {
             return Err("transmit audio is unavailable".into());
@@ -185,7 +194,7 @@ fn check(shared: &Shared, cancel: &Cancel, deadline: Instant) -> Result<()> {
     if cancel.is_cancelled()
         || Instant::now() >= deadline
         || shared.stopped.load(Ordering::Acquire)
-        || shared.failed.load(Ordering::Acquire)
+        || shared.cancel.is_cancelled()
     {
         return Err("transmit audio stopped or failed".into());
     }
@@ -196,6 +205,7 @@ fn open_stream(
     device_id: &str,
     samples: &[f32],
     stop: mpsc::Sender<()>,
+    cancel: Cancel,
 ) -> Result<(Arc<Shared>, Stream)> {
     let output::PlaybackDevice {
         device,
@@ -203,7 +213,7 @@ fn open_stream(
         ..
     } = output::resolve(device_id)?;
     let converted = resample::for_device(samples, config.sample_rate())?;
-    let shared = Arc::new(Shared::new(converted, stop)?);
+    let shared = Arc::new(Shared::new(converted, stop, cancel)?);
     let stream = build_selected(&device, config, shared.clone())?;
     stream.play()?;
     Ok((shared, stream))
@@ -258,7 +268,7 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
             }
             let before = playback.playback.submitted();
             if playback.playback.render(&mut scratch, channels).is_err() {
-                playback.failed.store(true, Ordering::Release);
+                playback.fail();
             }
             for (dest, sample) in data.iter_mut().zip(&scratch) {
                 *dest = T::from_sample(*sample);
@@ -269,7 +279,7 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
                     .playback
                     .checked_duration_since(timestamp.callback)
                 else {
-                    playback.failed.store(true, Ordering::Release);
+                    playback.fail();
                     return;
                 };
                 let frames = data.len() / channels;
@@ -282,7 +292,7 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
             }
         },
         move |_| {
-            errors.failed.store(true, Ordering::Release);
+            errors.fail();
         },
         Some(Duration::from_secs(2)),
     )?)
@@ -308,7 +318,7 @@ mod playback_tests {
         for frames in 0..=2 {
             let (stop, _worker) = mpsc::channel();
             let samples = vec![0.0, -0.5];
-            let shared = Arc::new(Shared::new(samples.clone(), stop).unwrap());
+            let shared = Arc::new(Shared::new(samples.clone(), stop, Cancel::new()).unwrap());
             let mut sink = CpalTxSink {
                 original: samples.clone(),
                 shared: shared.clone(),
@@ -352,12 +362,43 @@ mod playback_tests {
     }
 
     #[test]
+    fn output_failure_revokes_a_pending_slot_without_cancelling_receive() {
+        let (radio, controller) = enabled_controller();
+        let rx = Cancel::new();
+        let output = rx.child();
+        let controller = controller.with_parent_cancel(output.clone());
+        let samples = vec![0.25; 120];
+        let (stop, _worker) = mpsc::channel();
+        let shared = Arc::new(Shared::new(samples.clone(), stop, output).unwrap());
+        let mut sink = CpalTxSink {
+            original: samples.clone(),
+            shared: shared.clone(),
+        };
+        let start = Instant::now() + Duration::from_secs(10);
+        thread::scope(|scope| {
+            let tx = scope.spawn(|| sink.transmit(&controller, &samples, start));
+            let timeout = Instant::now() + Duration::from_secs(2);
+            while controller.state() != State::Scheduled {
+                assert!(Instant::now() < timeout);
+                thread::sleep(Duration::from_millis(1));
+            }
+            shared.fail();
+            shared.mark_closed();
+            assert!(tx.join().unwrap().is_err());
+            assert!(Instant::now() < start - Duration::from_secs(1));
+        });
+        assert!(!rx.is_cancelled());
+        assert!(!radio.is_keyed());
+        assert!(shared.playback.stopped_before_output());
+    }
+
+    #[test]
     fn late_output_error_fails_only_the_current_transmission() {
         let (radio, controller) = enabled_controller();
         let samples = [0.25];
         for fail_on_close in [true, false] {
             let (stop, stop_rx) = mpsc::channel();
-            let shared = Arc::new(Shared::new(samples.to_vec(), stop).unwrap());
+            let shared = Arc::new(Shared::new(samples.to_vec(), stop, Cancel::new()).unwrap());
             let mut sink = CpalTxSink {
                 original: samples.to_vec(),
                 shared: shared.clone(),
@@ -378,7 +419,7 @@ mod playback_tests {
                 assert!(shared.drained.load(Ordering::Acquire));
                 assert!(!ptt.is_keyed());
                 if fail_on_close {
-                    shared.failed.store(true, Ordering::Release);
+                    shared.fail();
                 }
                 shared.mark_closed();
             });
@@ -470,7 +511,7 @@ mod tests {
         settings.station.call = "K0EDL".into();
         controller.enable(&settings).unwrap();
         let samples = vec![0.25; 1200];
-        let mut sink = CpalTxSink::open("default".into(), samples.clone()).unwrap();
+        let mut sink = CpalTxSink::open("default".into(), samples.clone(), Cancel::new()).unwrap();
         thread::scope(|scope| {
             let tx = scope.spawn(|| {
                 controller.transmit(
@@ -544,7 +585,7 @@ mod tests {
             let speaker = CpalSink::open(false, id.into()).unwrap();
             assert_eq!(speaker.stats().rate_hz, format.sample_rate());
             drop(speaker);
-            let tx = CpalTxSink::open(id.into(), samples.clone()).unwrap();
+            let tx = CpalTxSink::open(id.into(), samples.clone(), Cancel::new()).unwrap();
             tx.stop_handle()
                 .stop(Instant::now() + Duration::from_secs(3))
                 .unwrap();
@@ -560,7 +601,7 @@ mod tests {
         ] {
             assert!(CpalSink::open(false, id.into()).is_err(), "{id}");
             assert!(
-                CpalTxSink::open(id.into(), samples.clone()).is_err(),
+                CpalTxSink::open(id.into(), samples.clone(), Cancel::new()).is_err(),
                 "{id}"
             );
         }
@@ -598,7 +639,7 @@ mod tests {
     #[ignore = "requires ALSA_CONFIG_PATH pointing to tests/alsa-null.conf"]
     fn null_device_drains_then_stops() {
         let samples = vec![0.25; 1200];
-        let mut sink = CpalTxSink::open("default".into(), samples.clone()).unwrap();
+        let mut sink = CpalTxSink::open("default".into(), samples.clone(), Cancel::new()).unwrap();
         let cancel = Cancel::new();
         let deadline = Instant::now() + Duration::from_secs(3);
         sink.write_audio(&samples, &cancel, deadline).unwrap();
@@ -611,7 +652,7 @@ mod tests {
     #[ignore = "requires ALSA_CONFIG_PATH pointing to tests/alsa-null.conf"]
     fn interrupted_output_reports_unconfirmed_buffer_state() {
         let samples = vec![0.25; 12_000];
-        let mut sink = CpalTxSink::open("default".into(), samples.clone()).unwrap();
+        let mut sink = CpalTxSink::open("default".into(), samples.clone(), Cancel::new()).unwrap();
         let cancel = Cancel::new();
         let deadline = Instant::now() + Duration::from_secs(3);
         sink.write_audio(&samples, &cancel, deadline).unwrap();
@@ -635,7 +676,7 @@ mod tests {
     #[ignore = "requires ALSA_CONFIG_PATH pointing to tests/alsa-null.conf"]
     fn coordinator_keys_and_releases_around_null_device_playback() {
         let samples = vec![0.25; 1200];
-        let mut sink = CpalTxSink::open("default".into(), samples.clone()).unwrap();
+        let mut sink = CpalTxSink::open("default".into(), samples.clone(), Cancel::new()).unwrap();
         let (radio, controller) = enabled_controller();
         sink.transmit(
             &controller,

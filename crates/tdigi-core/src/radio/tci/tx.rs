@@ -193,13 +193,16 @@ impl PttControl for Transmitter {
         })
     }
     fn key(&self, permit: PttPermit, end: Instant) -> Result<()> {
-        if !self.valid(permit) {
+        self.key_with_cancel(permit, end, &Cancel::new())
+    }
+    fn key_with_cancel(&self, permit: PttPermit, end: Instant, cancel: &Cancel) -> Result<()> {
+        if cancel.is_cancelled() || !self.valid(permit) {
             return Err(STOPPED.into());
         }
         let client = self.prepare(end)?;
         {
             let mut session = self.lock(end)?;
-            if !self.valid(permit) || session.unconfirmed {
+            if cancel.is_cancelled() || !self.valid(permit) || session.unconfirmed {
                 return Err(STOPPED.into());
             }
             session.unconfirmed = true;
@@ -209,7 +212,7 @@ impl PttControl for Transmitter {
         }
         loop {
             let mut session = self.lock(end)?;
-            if !self.valid(permit) {
+            if cancel.is_cancelled() || !self.valid(permit) {
                 return Err(STOPPED.into());
             }
             let client = session.socket.as_mut().ok_or(STOPPED)?;

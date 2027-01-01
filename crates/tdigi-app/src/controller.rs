@@ -3560,6 +3560,18 @@ mod tests {
 
     #[cfg(feature = "audio-output")]
     #[test]
+    fn ic7760_iq_blocks_even_a_previously_enabled_transmitter() {
+        use tdigi_core::decoder::Mode;
+        let controller = transmit_receiver("ic7760-iq");
+        during_capture(&controller, || {
+            for mode in [Mode::Ft8, Mode::Ft4] {
+                assert!(controller.transmit_context(7, 41, mode).is_err());
+            }
+        });
+    }
+
+    #[cfg(feature = "audio-output")]
+    #[test]
     fn radio_scope_blocks_even_a_previously_enabled_transmitter() {
         use tdigi_core::decoder::Mode;
         let controller = transmit_receiver("ic7760");
