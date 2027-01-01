@@ -1,0 +1,150 @@
+{
+  "before": {
+    "rateHz": 2048000,
+    "seconds": 7195.068484548479,
+    "cpuPercent": {
+      "Rust desktop": 58.29381622992583,
+      "WebKitNetworkPr": 0.0,
+      "WebKitWebProces": 13.759702247811584
+    },
+    "launchToConnectMs": 3874.402425251901,
+    "counters": {
+      "audioBlocksDroppedBySlice": {
+        "cw": 0,
+        "olivia": 0,
+        "psk31": 0,
+        "rtty": 0
+      },
+      "capturedSamples": 14767800320,
+      "clippedSamples": 0,
+      "cwEventsDropped": {
+        "cw": 0
+      },
+      "digitalEventsDropped": {
+        "ft4": 0,
+        "ft8": 0
+      },
+      "droppedSamples": 0,
+      "overflows": 0,
+      "slotsDecoded": 1441,
+      "slotsDropped": 0,
+      "slotsDroppedBySlice": {
+        "cw": 0,
+        "ft4": 0,
+        "ft8": 0,
+        "olivia": 0,
+        "psk31": 0,
+        "rtty": 0
+      },
+      "slotsFailedBySlice": {
+        "cw": 0,
+        "ft4": 0,
+        "ft8": 0,
+        "olivia": 0,
+        "psk31": 0,
+        "rtty": 0
+      },
+      "textEventsDropped": {
+        "olivia": 0,
+        "psk31": 0,
+        "rtty": 0
+      },
+      "unknownGaps": 0
+    },
+    "capturedSamples": 14767800320,
+    "spectrumPayloadBytes": 8437,
+    "performance": {
+      "delivered": 55242,
+      "drawn": 55242,
+      "events": {
+        "decode": 0,
+        "decodeBytes": 0,
+        "drawCalls": 55240,
+        "feedCalls": 14345,
+        "feedDomRenders": 0,
+        "feedRowsBuilt": 0,
+        "spectrum": 55242,
+        "spectrumBytes": 465613644,
+        "status": 14345,
+        "statusBytes": 70926345,
+        "txStatus": 3590
+      },
+      "produced": 57681,
+      "seconds": 7210.180000000001
+    }
+  },
+  "final": {
+    "rateHz": 2048000,
+    "seconds": 7194.931735915132,
+    "cpuPercent": {
+      "Rust desktop": 53.70196885556074,
+      "WebKitNetworkPr": 0.0,
+      "WebKitWebProces": 13.399988149816302
+    },
+    "launchToConnectMs": 2636.8660870939493,
+    "counters": {
+      "audioBlocksDroppedBySlice": {
+        "cw": 0,
+        "olivia": 0,
+        "psk31": 0,
+        "rtty": 0
+      },
+      "capturedSamples": 14768144384,
+      "clippedSamples": 0,
+      "cwEventsDropped": {
+        "cw": 0
+      },
+      "digitalEventsDropped": {
+        "ft4": 0,
+        "ft8": 0
+      },
+      "droppedSamples": 0,
+      "overflows": 0,
+      "slotsDecoded": 1440,
+      "slotsDropped": 0,
+      "slotsDroppedBySlice": {
+        "cw": 0,
+        "ft4": 0,
+        "ft8": 0,
+        "olivia": 0,
+        "psk31": 0,
+        "rtty": 0
+      },
+      "slotsFailedBySlice": {
+        "cw": 0,
+        "ft4": 0,
+        "ft8": 0,
+        "olivia": 0,
+        "psk31": 0,
+        "rtty": 0
+      },
+      "textEventsDropped": {
+        "olivia": 0,
+        "psk31": 0,
+        "rtty": 0
+      },
+      "unknownGaps": 0
+    },
+    "capturedSamples": 14768144384,
+    "spectrumPayloadBytes": 8437,
+    "performance": {
+      "delivered": 57683,
+      "drawn": 57683,
+      "events": {
+        "decode": 0,
+        "decodeBytes": 0,
+        "drawCalls": 55497,
+        "feedCalls": 14348,
+        "feedDomRenders": 0,
+        "feedRowsBuilt": 0,
+        "spectrum": 55497,
+        "spectrumBytes": 486193891,
+        "status": 14348,
+        "statusBytes": 70941151,
+        "txStatus": 3591
+      },
+      "produced": 57683,
+      "seconds": 7210.353000000001
+    }
+  }
+}
