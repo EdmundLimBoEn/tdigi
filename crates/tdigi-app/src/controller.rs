@@ -457,6 +457,24 @@ impl std::ops::DerefMut for Snapshot {
 }
 
 impl Snapshot {
+    fn store_spectrum(&mut self, frame: Arc<SpectrumFrame>, replay: bool) {
+        // Live capture and the 125 ms publisher have independent clocks. Keep
+        // one extra row for ticks that straddle two FFTs. Replay can run ahead.
+        let limit = if replay { 256 } else { 2 };
+        if self
+            .spectrum_history
+            .back()
+            .is_some_and(|old| old.epoch != frame.epoch || old.view_revision != frame.view_revision)
+        {
+            self.spectrum_history.clear();
+        }
+        if self.spectrum_history.len() == limit {
+            self.spectrum_history.pop_front();
+        }
+        self.spectrum_history.push_back(frame.clone());
+        self.spectrum = Some(frame);
+    }
+
     fn track_audio_epoch(&mut self, vfo: &VfoState) {
         if vfo.session_id == self.session_id && vfo.receiver_id == "default" {
             self.audio_epoch = self.audio_epoch.max(Some(vfo.rf_epoch));
@@ -1774,16 +1792,18 @@ impl Controller {
             .as_ref()
             .filter(|f| frame != Some((f.session_id, f.sequence)))
             .cloned();
-        let spectrum_frames = state
-            .spectrum_history
-            .iter()
-            .filter(|row| {
-                frame.is_none_or(|(session, sequence)| {
-                    session != row.session_id || sequence < row.sequence
-                })
+        let unseen = |row: &Arc<SpectrumFrame>| {
+            frame.is_none_or(|(session, sequence)| {
+                session != row.session_id || sequence < row.sequence
             })
-            .cloned()
-            .collect();
+        };
+        // Send the usual single frame without allocating a batch.
+        let history = &state.spectrum_history;
+        let spectrum_frames = if history.iter().rev().nth(1).is_some_and(unseen) {
+            history.iter().filter(|row| unseen(row)).cloned().collect()
+        } else {
+            Vec::new()
+        };
         Updates {
             status: state.status.clone(),
             records,
@@ -2432,7 +2452,7 @@ impl Controller {
             inner.decoder_resource = resource.to_owned();
             inner.decoder_fallback = fallback.map(Path::to_owned);
         }
-        let retain_history = requested.source == "file";
+        let replay = requested.source == "file";
         let observe = |info: SourceInfo,
                        epoch: u64,
                        view: ScopeView,
@@ -2466,21 +2486,7 @@ impl Controller {
                 view_low_hz: mapping.view_low_hz,
                 view_high_hz: mapping.view_high_hz,
             });
-            state.spectrum = Some(frame.clone());
-            // Replay produces FFTs in captured time, not wall time. Keep only
-            // bounded contiguous history so the wall-clock IPC gate does not
-            // reduce a 15-second recording to a few painted rows.
-            if retain_history {
-                if state.spectrum_history.back().is_some_and(|old| {
-                    old.epoch != frame.epoch || old.view_revision != frame.view_revision
-                }) {
-                    state.spectrum_history.clear();
-                }
-                if state.spectrum_history.len() == 256 {
-                    state.spectrum_history.pop_front();
-                }
-                state.spectrum_history.push_back(frame);
-            }
+            state.store_spectrum(frame, replay);
         };
         let mut listen_losses = warnings::ListenLosses::default();
         session
@@ -4020,6 +4026,64 @@ mod tests {
         assert_eq!(json["message"], "A");
         assert!(json["snrDb"].is_null() && json["dtS"].is_null());
         assert!(json.get("lowConfidence").is_none());
+    }
+
+    #[test]
+    fn live_publication_catches_up_one_row_without_crossing_a_view_or_gap() {
+        let controller = Controller::default();
+        let send = |sequence, epoch, view_revision, replay| {
+            let mut inner = controller.0.lock().unwrap();
+            inner.state.store_spectrum(
+                Arc::new(SpectrumFrame {
+                    session_id: 7,
+                    sequence,
+                    produced: sequence,
+                    epoch,
+                    view_revision,
+                    center_hz: 14_050_000,
+                    dial_hz: 14_074_000,
+                    rate_hz: 240_000,
+                    bins: vec![sequence as u8; BINS],
+                    receiver_id: "default".into(),
+                    first_bin_hz: 13_930_000.0,
+                    bin_hz: 240_000.0 / BINS as f64,
+                    view_low_hz: 13_930_000.0,
+                    view_high_hz: 14_170_000.0,
+                }),
+                replay,
+            );
+        };
+        for n in 1..=5 {
+            send(n, 0, 0, false);
+        }
+        let rows = |last| {
+            let update = controller.updates(0, Some((7, last)));
+            if update.spectrum_frames.is_empty() {
+                update
+                    .spectrum
+                    .into_iter()
+                    .map(|row| row.sequence)
+                    .collect::<Vec<_>>()
+            } else {
+                update
+                    .spectrum_frames
+                    .iter()
+                    .map(|row| row.sequence)
+                    .collect()
+            }
+        };
+        assert_eq!(rows(1), [4, 5]);
+        assert_eq!(rows(3), [4, 5]);
+        assert_eq!(rows(4), [5]);
+        assert!(rows(5).is_empty());
+        send(6, 0, 1, false);
+        assert_eq!(rows(4), [6]);
+        send(7, 1, 1, false);
+        assert_eq!(rows(4), [7]);
+        for n in 8..=307 {
+            send(n, 2, 0, true);
+        }
+        assert_eq!(rows(7), (52..=307).collect::<Vec<_>>());
     }
 
     #[test]

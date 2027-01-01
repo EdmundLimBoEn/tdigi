@@ -40,6 +40,17 @@ pub(crate) fn validate_passband(rate_hz: u32, offset_hz: i64, lower: bool) -> Re
     Ok(())
 }
 
+/// A session shares one validated, immutable block across its slices.
+#[derive(Clone, Copy)]
+pub(crate) struct ValidatedIq<'a>(&'a IqBlock);
+
+impl<'a> ValidatedIq<'a> {
+    pub(crate) fn new(block: &'a IqBlock) -> Result<Self> {
+        block.samples.iter().try_for_each(validate_iq_sample)?;
+        Ok(Self(block))
+    }
+}
+
 pub struct UsbSlice {
     rate_hz: u32,
     mixer_step: i64,
@@ -118,20 +129,28 @@ impl UsbSlice {
 
     /// Feed the next contiguous IQ block. A discontinuity requires a new slice.
     pub fn push(&mut self, block: &IqBlock) -> Result<Option<AudioBlock>> {
+        self.push_validated(ValidatedIq::new(block)?)
+    }
+
+    pub(crate) fn push_validated(
+        &mut self,
+        ValidatedIq(block): ValidatedIq<'_>,
+    ) -> Result<Option<AudioBlock>> {
         if self.finished {
             return Err("cannot feed a finished USB slice".into());
         }
         if block.first_index != self.next_input {
             return Err("discontinuous IQ block; start a new slice".into());
         }
-        block.samples.iter().try_for_each(validate_iq_sample)?;
         let first_index = self.next_audio;
-        let mut mono = Vec::new();
         self.next_input
             .checked_add(block.samples.len() as u64)
             .ok_or("IQ timeline overflow")?;
         let rate = i64::from(self.rate_hz);
         let frame_size = self.resampler.input_frames_next();
+        let chunks = (self.filled + block.samples.len()) / frame_size;
+        let frames = chunks * self.resampler.output_frames_next();
+        let mut mono = Vec::with_capacity(frames.saturating_sub(self.skip));
         let mut remaining = block.samples.as_slice();
         while !remaining.is_empty() {
             // Reanchor at an absolute sample boundary, independent of the
@@ -179,8 +198,8 @@ impl UsbSlice {
         }
         self.finished = true;
         let first_index = self.next_audio;
-        let mut mono = Vec::new();
         let limit = self.audio_limit()?;
+        let mut mono = Vec::with_capacity(usize::try_from(limit - first_index)?);
         while self.next_audio < limit {
             // Complete the partially-filled input block; further iterations use
             // all zeros to release the state still held by the FFT and USB FIR.

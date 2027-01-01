@@ -345,13 +345,21 @@ export class Scope {
   // about 2 dB below the median, rather than mapping the whole -110..0 range.
   range(bins) {
     if (this.radioScope) return {low: 0, high: 200};
-    const sorted = Uint8Array.from(bins).sort();
-    const low = Math.max(0, sorted[sorted.length >> 1] - 5);
+    const counts = this.histogram ??= new Uint32Array(256);
+    counts.fill(0);
+    for (let i = 0; i < bins.length; i++) counts[bins[i]]++;
+    let middle = bins.length >> 1;
+    let median = 0;
+    while (median < 255 && middle >= counts[median]) middle -= counts[median++];
+    const low = Math.max(0, median - 5);
     return { low, high: Math.min(255, low + 93) };
   }
-  levels(frame, width) {
-    const viewport = rfViewport(frame);
-    return Uint8Array.from({length: width}, (_, x) => levelForPixel(frame.bins, viewport, x, width));
+  levels(frame, width, viewport = rfViewport(frame)) {
+    if (this.pixelLevels?.length !== width) this.pixelLevels = new Uint8Array(width);
+    for (let x = 0; x < width; x++) {
+      this.pixelLevels[x] = levelForPixel(frame.bins, viewport, x, width);
+    }
+    return this.pixelLevels;
   }
   scaled(level, range) {
     return Math.max(0, Math.min(255, Math.round(255 * (level - range.low) / (range.high - range.low))));
@@ -491,8 +499,7 @@ export class Scope {
     }
     const view = rfViewport(this.frame);
     if (this.preview) Object.assign(view, this.preview);
-    const levels = Uint8Array.from({length:this.trace.width}, (_, x) =>
-      levelForPixel(this.frame.bins, view, x, this.trace.width));
+    const levels = this.levels(this.frame, this.trace.width, view);
     const tracePath = () => {
       ctx.beginPath();
       for (let x = 0; x < levels.length; x++) {
