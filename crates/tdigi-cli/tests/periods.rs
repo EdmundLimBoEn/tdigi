@@ -35,7 +35,7 @@ fn ft4_periods_split_half_seconds_and_preserve_unknowns() {
     assert_eq!(stats["odd"]["newDxcc"], 0);
     assert_eq!(stats["odd"]["medianKm"], 0.0);
     assert!(stats["even"]["medianKm"].as_f64().unwrap() > 4000.0);
-    assert_eq!(stats["even"].get("rare"), Some(&serde_json::Value::Null));
+    assert_eq!(stats["even"]["rare"], 0);
     assert_eq!(
         run("")["odd"].get("medianKm"),
         Some(&serde_json::Value::Null)
@@ -77,4 +77,50 @@ fn js8_filters_by_actual_speed_without_treating_free_text_as_ft8() {
                 .all(|r| r["mode"] == "JS8Call" && (filter == "all" || r["period"] == filter))
         );
     }
+}
+
+#[test]
+fn rare_entities_are_distinct_per_period_even_when_the_same_station_repeats() {
+    let mut input = tempfile::NamedTempFile::new().unwrap();
+    for (utc, message) in [
+        ("00", "CQ P5ABC FN42"),
+        ("15", "CQ P5ABC FN42"),
+        ("30", "CQ P5XYZ FN42"),
+        ("45", "CQ KH3ABC FN42"),
+    ] {
+        writeln!(
+            input,
+            "{}",
+            serde_json::json!({"kind":"digital", "mode":"FT8",
+            "dial_hz":14074000, "utc":format!("2027-01-01T00:00:{utc}Z"),
+            "message":message, "provenance":"replay"})
+        )
+        .unwrap();
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+        .args([
+            "m1", "periods", "--mode", "ft8", "--period", "odd", "--input",
+        ])
+        .arg(input.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stats: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(stats["even"]["rare"], 1);
+    assert_eq!(stats["odd"]["rare"], 2);
+    assert_eq!(stats["odd"]["newDxcc"], 1);
+    assert_eq!(stats["rows"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn oversized_decode_is_rejected_before_parsing() {
+    let mut input = tempfile::NamedTempFile::new().unwrap();
+    input.write_all(&vec![b' '; 65537]).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+        .args(["m1", "periods", "--mode", "ft8", "--input"])
+        .arg(input.path())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("64 KiB"));
 }

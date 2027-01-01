@@ -33,7 +33,7 @@ export class PeriodControls {
     };
     panel.engine.after(this.filter);
     const header = node("div", "period-stats");
-    header.title = "New DXCC counts first appearances in this pane. Rarity is unavailable. Median uses known distances only.";
+    header.title = "New DXCC counts first appearances in this pane. Rare counts distinct entities in each period from the February 2026 CQ-PA top ten. Median uses known distances only.";
     for (const period of periods) {
       const group = node("span", "");
       this[period] = node("span", "");

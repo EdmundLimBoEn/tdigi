@@ -2,8 +2,7 @@ use clap::Args;
 use serde::Deserialize;
 use std::{
     collections::VecDeque,
-    fs::File,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
 };
 use tdigi_core::{
@@ -61,8 +60,22 @@ struct Dx {
 
 fn read(path: &Path) -> Result<VecDeque<Row>> {
     let mut rows = VecDeque::new();
-    for line in BufReader::new(File::open(path)?).lines() {
-        let row = serde_json::from_str(&line?)?;
+    const MAX_LINE: u64 = 64 * 1024;
+    let mut reader = BufReader::new(tdigi_core::regular_file::reader(path)?);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let size = reader
+            .by_ref()
+            .take(MAX_LINE + 1)
+            .read_until(b'\n', &mut line)?;
+        if size == 0 {
+            break;
+        }
+        if size as u64 > MAX_LINE {
+            return Err("A decode record exceeds 64 KiB.".into());
+        }
+        let row = serde_json::from_slice(&line)?;
         if rows.len() == 500 {
             rows.pop_front();
         }

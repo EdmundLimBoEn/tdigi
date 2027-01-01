@@ -106,10 +106,15 @@ pub struct Breakdown {
     pub odd: Summary,
 }
 
-/// Credit a DXCC prefix only to its first appearance in the retained rows,
-/// in decode order. TDIGI has no rarity catalogue.
+// CTY primary prefixes for the February 2026 CQ-PA top ten (source in SETTINGS.md).
+const RARE: [&str; 10] = [
+    "3Y/P", "BS7", "BV9P", "CE0X", "FT/G", "FT/X", "KH3", "KH7K", "P5", "YV0",
+];
+
+/// New entities count once across the pane. Rare entities count once per period.
 pub fn summarize(samples: impl IntoIterator<Item = Sample>) -> Breakdown {
     let mut seen = HashSet::new();
+    let mut rare = [HashSet::new(), HashSet::new()];
     let mut result = Breakdown::default();
     let mut even = Vec::new();
     let mut odd = Vec::new();
@@ -120,6 +125,12 @@ pub fn summarize(samples: impl IntoIterator<Item = Sample>) -> Breakdown {
         };
         stats.count += 1;
         if let Some(prefix) = sample.prefix.filter(|p| !p.is_empty()) {
+            let prefix = prefix.to_ascii_uppercase();
+            let entities = &mut rare[usize::from(sample.period == Parity::Odd)];
+            if RARE.contains(&prefix.as_str()) {
+                entities.insert(prefix.clone());
+            }
+            stats.rare = Some(entities.len());
             *stats.new_dxcc.get_or_insert(0) += usize::from(seen.insert(prefix));
         }
         if let Some(km) = sample.distance_km {
@@ -242,7 +253,7 @@ mod tests {
         assert_eq!(stats.even.median_km, Some(500.5));
         assert!(stats.even.approximate);
         assert_eq!(stats.odd.median_km, Some(500.0));
-        assert_eq!(stats.odd.rare, None);
+        assert_eq!(stats.odd.rare, Some(0));
         let unknown = summarize([Sample {
             period: Odd,
             prefix: None,
@@ -250,6 +261,7 @@ mod tests {
             approximate: false,
         }]);
         assert_eq!(unknown.odd.new_dxcc, None);
+        assert_eq!(unknown.odd.rare, None);
         assert_eq!(unknown.odd.median_km, None);
     }
 }

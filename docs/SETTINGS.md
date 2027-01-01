@@ -206,8 +206,12 @@ summaries follow the global message filter and stay visible when you
 choose a single period. Each DXCC prefix counts as new
 once, in the period where it first appears in the displayed receive
 history. This measures first appearances in the current view, independent
-of your logbook. Pane headers omit unavailable statistics. TDIGI has
-no rarity list. The median uses only known distances. A tilde indicates
+of your logbook. Pane headers omit unavailable statistics.
+**Rare** counts distinct entities in each period from the
+[1 February 2026 CQ-PA top ten, page 22](https://vrza.nl/files/cqpa-preview/CQ-PA_2026-02%20final.pdf#page=22).
+This fixed offline snapshot uses CTY primary prefixes. A station heard
+on both periods can contribute to both rare counts. No ranking service
+is contacted. The median uses only known distances. A tilde indicates
 that at least one estimate used a country centre.
 
 For a directed message such as `K1ABC K0EDL OJ11`, TDIGI looks for the
@@ -235,6 +239,7 @@ tdigi m1 periods --mode js8 --period odd --input session.jsonl
 ```
 
 Choose `--mode ft8`, `ft4` or `js8`. The report includes E/O markers.
+Read a regular JSONL file with at most 64 KiB per line, including the newline.
 `--period all|even|odd` filters rows and keeps both summaries. JS8 uses
 the recorded profile and only structured DX information. The report
 also accepts replay JSONL. It uses the bundled country data for FT8 and FT4
