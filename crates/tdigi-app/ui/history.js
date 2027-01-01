@@ -6,12 +6,6 @@ const absolute = record => record.dialHz + (record.toneHz ?? record.dfHz);
 const stamp = record => record.slotUtc.slice(11).replace(/(\.\d*?)0+Z$/, "$1Z").replace(/\.?Z$/, "");
 const identity = r => JSON.stringify([r.sessionId, r.sequence, r.slice, r.lineIndex]);
 
-export const sharedColumns = [
-  ["UTC", "utc"], ["SGT", "sgt"], ["Mode", "mode"], ["dB", "db"], ["DT", "dt"],
-  ["Hz", "fr"], ["Message", "message"], ["Call", "call"], ["DXCC", "entity"],
-  ["Prefix", "prefix"], ["km", "distance"], ["Bearing", "bearing"]
-];
-
 export function newestFirst(a, b) {
   return Date.parse(b.slotUtc) - Date.parse(a.slotUtc) || absolute(a) - absolute(b) || b.sequence - a.sequence;
 }
@@ -40,15 +34,8 @@ export class History {
     this.feed = feed;
     this.scope = scope;
     this.hidden = new Set();
-    this.combined = el("combined");
     this.inspector = el("inspector");
     this.buttons = new Map();
-    for (const [title, key] of sharedColumns) {
-      const th = node("th", title);
-      th.className = key;
-      th.scope = "col";
-      this.combined.querySelector("tr").append(th);
-    }
     el("all-modes").onclick = () => this.activate(null);
     el("inspector-toggle").onclick = event => {
       this.inspector.hidden = !this.inspector.hidden;
@@ -64,7 +51,7 @@ export class History {
       check.onchange = () => {
         if (check.checked) this.hidden.delete(key);
         else this.hidden.add(key);
-        this.activate(check.checked ? key : null);
+        this.activate(null);
       };
       label.append(check, name);
       el("pane-checks").append(label);
@@ -77,7 +64,7 @@ export class History {
   activate(key) {
     this.mode = key;
     this.spots?.activate(key === "spots");
-    this.combined.scrollTop = 0;
+    this.feed.grid.scrollTop = 0;
     this.refresh();
   }
 
@@ -85,7 +72,7 @@ export class History {
     this.feed.render(this.feed.records ?? [], this.feed.state, true);
   }
 
-  begin(hidden, columns) {
+  begin(hidden) {
     if (this.mode && hidden(this.mode)) this.mode = null;
     const enabled = modes.filter(m => !hidden(m.key));
     if (enabled.length && enabled.every(m => this.hidden.has(m.key))) this.hidden.delete(enabled[0].key);
@@ -97,11 +84,13 @@ export class History {
       check.disabled = hidden(key) || (check.checked && shown.length === 1);
     }
     el("all-modes").setAttribute("aria-pressed", String(!this.mode));
-    this.combined.hidden = !!this.mode;
-    for (const th of this.combined.querySelectorAll("th")) th.hidden = columns[th.className] === false;
-    const top = this.combined.getBoundingClientRect().top;
-    const anchor = this.combined.scrollTop > 0 && this.entries?.find(e => e.row.getBoundingClientRect().bottom > top);
-    this.anchor = anchor && {key:anchor.row.dataset.rowKey, y:anchor.row.getBoundingClientRect().top};
+    this.anchors = [];
+    for (const {rows} of this.feed.panels.values()) {
+      if (!rows.scrollTop) continue;
+      const top = rows.getBoundingClientRect().top;
+      const anchor = [...rows.querySelectorAll(".row")].find(row => row.getBoundingClientRect().bottom > top);
+      if (anchor) this.anchors.push({rows, key:anchor.dataset.rowKey, y:anchor.getBoundingClientRect().top - top});
+    }
     this.entries = [];
     this.records = [];
     this.focusKey = document.activeElement?.dataset.rowKey;
@@ -133,14 +122,12 @@ export class History {
     for (const [key, {button}] of this.buttons) {
       const panel = this.feed.panels.get(key);
       button.title = panel.meta.textContent;
-      panel.pane.hidden = key !== this.mode;
+      panel.pane.hidden = button.hidden || (!!this.mode && key !== this.mode);
     }
     this.entries.sort((a, b) => newestFirst(a.record, b.record));
-    this.combined.querySelector("tbody").replaceChildren(...(this.mode ? [] : this.entries.map(e => e.row)));
-    this.combined.querySelector(".empty").hidden = this.entries.length > 0;
-    if (this.anchor) {
-      const row = this.entries.find(e => e.row.dataset.rowKey === this.anchor.key)?.row;
-      if (row) this.combined.scrollTop += row.getBoundingClientRect().top - this.anchor.y;
+    for (const {rows, key, y} of this.anchors) {
+      const row = this.entries.find(e => e.row.dataset.rowKey === key)?.row;
+      if (row) rows.scrollTop += row.getBoundingClientRect().top - rows.getBoundingClientRect().top - y;
     }
     if (this.mode === "spots") {
       this.spots.inspect();
@@ -183,6 +170,12 @@ export class History {
       }
     }
     this.inspector.append(details);
+    const prepare = this.prepareReply?.(record);
+    if (prepare) {
+      const button = node("button", "Prepare reply");
+      button.onclick = prepare;
+      this.inspector.append(button);
+    }
     if (record.spot?.comment) this.inspector.append(node("p", record.spot.comment));
     if (record.notice) this.inspector.append(node("p", record.notice));
     const matches = related(this.records, record);
@@ -195,10 +188,13 @@ export class History {
       button.append(node("span", item.mode), node("span", item.snrDb == null ? "—" : (item.snrDb > 0 ? "+" : "") + item.snrDb + " dB"));
       button.onclick = () => {
         this.selected = identity(item);
-        this.hidden.delete(modeKey(item.mode));
+        const key = modeKey(item.mode);
+        this.hidden.delete(key);
+        const controls = this.feed.panels.get(key).periods;
+        if (controls) controls.filter.value = "all";
         this.feed.filter.value = "all";
         this.activate(null);
-        this.combined.querySelector('[aria-selected="true"]')?.scrollIntoView({block:"center"});
+        this.feed.grid.querySelector('.pane [aria-selected="true"]')?.scrollIntoView({block:"center"});
       };
       list.append(button);
     }

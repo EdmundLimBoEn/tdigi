@@ -17,6 +17,9 @@ pub const PTT_UNAVAILABLE: &str = "PTT unavailable. Check the PTT settings.";
 pub const UNSUPPORTED_MODE: &str = "This mode cannot transmit.";
 pub const INVALID_MESSAGE: &str = "This message cannot be sent in this mode.";
 pub const SENDER_MISMATCH: &str = "The sending callsign must match My Call in Station Details.";
+pub const NO_OBSERVATION: &str =
+    "Wait for a live decode of this station on the current dial and mode.";
+pub const CQ_ONLY: &str = "Only CQ can use a manual transmit period.";
 pub const PREPARING: &str = "Preparing transmission";
 pub const FAILED: &str = "Transmission failed.";
 pub const SCHEDULED: &str = "Waiting for the next slot";
@@ -43,6 +46,8 @@ const ALL: &[&str] = &[
     UNSUPPORTED_MODE,
     INVALID_MESSAGE,
     SENDER_MISMATCH,
+    NO_OBSERVATION,
+    CQ_ONLY,
     PREPARING,
     FAILED,
     SCHEDULED,

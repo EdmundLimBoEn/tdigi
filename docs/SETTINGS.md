@@ -193,6 +193,66 @@ bundle this adapter. The Debian and Arch packages use system WSJT-X for
 reception and omit the adapter. Arm does not check encoder support.
 TDIGI prepares the waveform before starting audio or requesting PTT.
 
+### Receive periods and FT8 or FT4 replies
+
+**All** shows separate panes for each mode. Use the mode tabs to focus on
+one pane, or **Panes** to show and hide individual modes. The UTC column
+marks even slots **E** and odd slots **O**. FT8 uses 15 seconds and FT4
+uses 7.5 seconds. JS8Call uses 15, 10, 6 or 30 seconds for Normal, Fast,
+Turbo or Slow. Each UTC minute starts on an even slot.
+
+Use **All**, **Even** or **Odd** in a pane to filter its messages. Both
+summaries follow the global message filter and stay visible when you
+choose a single period. Each DXCC prefix counts as new
+once, in the period where it first appears in the displayed receive
+history. This measures first appearances in the current view, independent
+of your logbook. Pane headers omit unavailable statistics.
+**Rare** counts distinct entities in each period from the
+[1 February 2026 CQ-PA top ten, page 22](https://vrza.nl/files/cqpa-preview/CQ-PA_2026-02%20final.pdf#page=22).
+This fixed offline snapshot uses CTY primary prefixes. A station heard
+on both periods can contribute to both rare counts. No ranking service
+is contacted. The median uses only known distances. A tilde indicates
+that at least one estimate used a country centre.
+
+For a directed message such as `K1ABC K0EDL OJ11`, TDIGI looks for the
+latest reliable live decode **from K1ABC** on the current mode and dial.
+It transmits in the opposite period, even when preparation takes more
+than one slot. If there is no match, wait for another decode and arm
+again. With TCI or OpenHPSDR, select a live signal and choose **Prepare
+reply** to fill the message field. With native IC-705 or G90 control,
+select the signal before opening **Send message**. Check the text before
+sending. Preparing a reply never arms or sends it.
+
+When you type your own CQ, including a directed CQ such as `CQ DX K0EDL
+OJ11`, **CQ period** defaults to the period with fewer reliable decodes.
+The profile's `transmit.parity` breaks ties, including an empty history.
+Choose **Even** or **Odd** to override it. To listen for a station heard
+in even periods, call CQ in odd periods.
+
+For the CLI, save the current receiver's `tdigi m1 live --jsonl` output to
+a fresh file for each session. Include your usual receiver options.
+Inspect the last 500 records without transmitting using
+
+```sh
+tdigi m1 periods --mode ft4 --dial-hz 14080000 --grid OJ11 --input session.jsonl
+tdigi m1 periods --mode js8 --period odd --input session.jsonl
+```
+
+Choose `--mode ft8`, `ft4` or `js8`. The report includes E/O markers.
+Read a regular JSONL file with at most 64 KiB per line, including the newline.
+`--period all|even|odd` filters rows and keeps both summaries. JS8 uses
+the recorded profile and only structured DX information. The report
+also accepts replay JSONL. It uses the bundled country data for FT8 and FT4
+and reports unknown values as `null`. Omit `--dial-hz` to include all
+dials for the selected mode. Omit `--grid` if distances are unknown.
+
+For `tci-send` and `openhpsdr-tx`, supply `--observations session.jsonl`
+for directed messages or to choose the quieter CQ period. Use only a
+current file from one receiver. The CLI checks mode, dial, live
+provenance, confidence and the last recorded RF epoch. The file does
+not identify the physical receiver. For your own CQ only, pass
+`--cq-period even` or `--cq-period odd` to override the choice.
+
 ## Scope gaps
 
 - The WAV decoder controls FT8 AP internally. The bundled adapter sets it

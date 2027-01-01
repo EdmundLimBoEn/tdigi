@@ -229,6 +229,13 @@ fn tx_arm(
 }
 
 #[tauri::command]
+fn period_summary(
+    samples: Vec<tdigi_core::transmit::periods::Sample>,
+) -> tdigi_core::transmit::periods::Breakdown {
+    tdigi_core::transmit::periods::summarize(samples)
+}
+
+#[tauri::command]
 fn remember_calls(controller: State<'_, Controller>, message: String) {
     let calls = controller.callsigns();
     tauri::async_runtime::spawn_blocking(move || calls.remember_message(&message));
@@ -243,6 +250,7 @@ fn tx_send(
     expected_session_id: u64,
     expected_epoch: String,
     expected_dial_hz: Option<u64>,
+    cq_period: Option<tdigi_core::transmit::Parity>,
     mode: tdigi_core::decoder::Mode,
     message: String,
 ) -> Result<serde_json::Value, String> {
@@ -252,7 +260,8 @@ fn tx_send(
         let context = controller
             .transmit_context(expected_revision, expected_session_id, mode)
             .map_err(|error| error.message.into())
-            .and_then(|context| {
+            .and_then(|mut context| {
+                context.period_policy = controller::PeriodPolicy::Operator(cq_period);
                 if matches!(
                     context.settings.transmit.ptt,
                     Some(
@@ -282,6 +291,7 @@ fn tx_send(
         expected_session_id,
         expected_epoch,
         expected_dial_hz,
+        cq_period,
         mode,
         message,
     );
@@ -1282,6 +1292,7 @@ fn main() {
             tx_stop,
             remember_calls,
             tx_send,
+            period_summary,
             tx_arm,
             qrz_status,
             save_qrz_key,

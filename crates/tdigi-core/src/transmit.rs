@@ -1,6 +1,7 @@
 //! Transmit scheduling and signal preparation.
 
 pub mod controller;
+pub mod periods;
 pub mod playback;
 pub mod resample;
 pub mod rigctld;
@@ -17,7 +18,8 @@ use std::{
 };
 use time::{OffsetDateTime, UtcOffset};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Parity {
     Even,
     Odd,

@@ -1,4 +1,5 @@
-import { sharedColumns } from "./history.js";
+import { PeriodControls } from "./periods.js";
+import { newestFirst } from "./history.js";
 import { HighlightReducer, customColors } from "./highlights.js";
 import { modes, configuredSlices, plannedSlices, sessionPlan, modeKey, freq, groupedFreq } from "./modes.js";
 
@@ -8,6 +9,7 @@ const formatter = timeZone => new Intl.DateTimeFormat("en-GB", {
 });
 const utc = formatter("UTC"), sgt = formatter("Asia/Singapore");
 const continuous = mode => ["cw", "rtty", "oli", "psk"].includes(mode);
+const counted = (n, unit) => n + " " + unit + (n === 1 ? "" : "s");
 const inactiveLabels = {
   missingJs8Helpers: "JS8 decoder unavailable · Install js8 and tdigi-js8-text",
   outsideUsableSpan: "Outside usable span",
@@ -149,7 +151,7 @@ export class Feed {
     const hiddenModes = new Set(this.preferences?.settings.decode?.hidden_modes ?? []);
     const columns = this.preferences?.settings.decode?.columns ?? {call:true,entity:true,prefix:false,distance:true,bearing:false};
     const hidden = mode => hiddenModes.has(mode === "oli" ? "OLIVIA" : modes.find(item => item.key === mode)?.name);
-    this.history?.begin(hidden, columns);
+    this.history?.begin(hidden);
     for (const [mode, panel] of this.panels) {
       panel.pane.hidden = hidden(mode);
       for (const cell of panel.head.children ?? []) if (cell.className in columns) cell.hidden = !columns[cell.className];
@@ -165,8 +167,9 @@ export class Feed {
       const lines = continuous(mode) ? textLines(retained) : retained;
       // CQ is a message-based filter, not a filter on continuous text.
       this.history?.records.push(...lines);
-      const visible = this.filter.value === "mine" ? lines.filter(r => this.highlights.flagsFor(r, call).own_call)
+      let visible = this.filter.value === "mine" ? lines.filter(r => this.highlights.flagsFor(r, call).own_call)
         : this.filter.value === "cq" && !continuous(mode) ? lines.filter(cq) : lines;
+      panel.pane.dataset.relevant = String(!!(configured.length || retained.length));
       panel.pane.dataset.slices = configured.map(slice => slice.name).join(",");
       const pauseLabels = {outsideUsableSpan: "Outside usable span", centreUnverified: "Centre unverified"};
       const paused = configured.filter(slice => pauseLabels[slice.phase]);
@@ -178,9 +181,9 @@ export class Feed {
       panel.pane.classList.toggle("inactive", !available);
       const latestCw = mode === "cw" ? retained.at(-1) : null;
       const count = available ? (mode === "cw" && latestCw?.wpm != null ? "~" + Math.round(latestCw.wpm) + " WPM"
-        : continuous(mode) ? lines.length + (lines.length === 1 ? " line" : " lines")
-        : mode === "js8" ? retained.reduce((n, record) => n + (record.js8?.frames?.length ?? 1), 0) + " frames"
-        : retained.length + " decodes") : inactiveLabel(state, displayed);
+        : continuous(mode) ? counted(lines.length, "line")
+        : mode === "js8" ? counted(retained.reduce((n, record) => n + (record.js8?.frames?.length ?? 1), 0), "frame")
+        : counted(retained.length, "decode")) : inactiveLabel(state, displayed);
       const reasons = [...new Set(paused.map(slice => pauseLabels[slice.phase]))];
       panel.meta.textContent = displayed.length ? displayed.map(slice => groupedFreq(slice.dialHz) + (slice.profile ? " · " + slice.profile : "")).join(" / ") + " · " +
         (configured.length && paused.length === configured.length ? reasons.join(" / ") : [count, ...reasons].join(" · ")) : count;
@@ -191,9 +194,15 @@ export class Feed {
         panel.body.replaceChildren();
         continue;
       }
-      const combined = this.history && !this.history.mode;
+      if (this.history && !continuous(mode)) {
+        panel.periods ??= new PeriodControls(panel, () => this.history.refresh());
+        visible = panel.periods.render(visible, this.history.invoke);
+      }
       const fragment = document.createDocumentFragment();
-      for (const record of [...visible].reverse()) {
+      const ordered = [...visible];
+      if (this.history && !continuous(mode)) ordered.sort(newestFirst);
+      else ordered.reverse();
+      for (const record of ordered) {
         this.rowsBuilt = (this.rowsBuilt ?? 0) + 1;
         const row = element("tr", "row");
         row.dataset.session = record.sessionId;
@@ -212,18 +221,19 @@ export class Feed {
         }
         if (record.js8?.complete === false) row.dataset.partial = "true";
         const stamp = new Date(record.slotUtc);
-        for (const [, key] of combined ? sharedColumns : panel.columns) {
+        for (const [, key] of panel.columns) {
           let cell;
-          if (key === "mode") {
-            cell = element("td", key, record.mode);
-            cell.title = panel.meta.title;
-          } else if (key === "utc" || key === "sgt") {
+          if (key === "utc" || key === "sgt") {
             const full = (key === "utc" ? utc : sgt).format(stamp);
             cell = element("td", key, full.match(/\d{2}:\d{2}:\d{2}/)[0] + (stamp.getMilliseconds() ? "." + String(stamp.getMilliseconds()).padStart(3,"0").replace(/0+$/, "") : ""));
             cell.title = full;
+            if (key === "utc" && record.period) {
+              cell.dataset.period = record.period === "even" ? "E" : "O";
+              cell.setAttribute("aria-label", cell.textContent + " UTC · " + record.period);
+            }
           } else if (key === "fr") {
             const absolute = record.dialHz + (record.mode === "CW" ? record.toneHz ?? record.dfHz : record.dfHz);
-            cell = element("td", key, combined || mode === "ft8" || mode === "ft4" ? String(Math.round(absolute - record.dialHz)) : groupedFreq(absolute));
+            cell = element("td", key, mode === "ft8" || mode === "ft4" ? String(Math.round(absolute - record.dialHz)) : groupedFreq(absolute));
             cell.title = freq(absolute);
             cell.dataset.dfHz = record.dfHz;
           } else if (key === "db") {
@@ -254,10 +264,12 @@ export class Feed {
         }
         if (record.mode === "CW" && record.confidence != null && record.confidence < .5) row.classList.add("low-confidence");
         this.history?.add(row, record);
-        if (!combined) fragment.append(row);
+        fragment.append(row);
       }
-      panel.empty.hidden = visible.length > 0 || !configured.length;
-      if (!panel.empty.hidden) panel.empty.textContent = !lines.length ? "No decoded messages yet." : this.filter.value === "mine" ? "No messages for my call." : "No CQ messages in retained activity";
+      panel.empty.hidden = visible.length > 0 || (!configured.length && !lines.length);
+      if (!panel.empty.hidden) panel.empty.textContent = !lines.length ? "No decoded messages yet."
+        : panel.periods && panel.periods.filter.value !== "all" ? "No messages in this period."
+        : this.filter.value === "mine" ? "No messages for my call." : "No CQ messages in retained activity";
       panel.body.replaceChildren(fragment);
     }
     this.history?.finish();
