@@ -14,72 +14,51 @@ export function summaryText(count, stats) {
     (stats?.rare ?? "—") + " rare", "Median " + median].join("  ·  ");
 }
 
-function column(mode, period, columns) {
-  const side = node("section", "period");
-  side.dataset.period = period;
-  const header = node("div", "period-heading");
-  const stats = node("span", "period-stats");
-  stats.title = "New DXCC counts first appearances in the displayed messages. Rarity is unavailable. Median uses known distances only.";
-  header.append(node("strong", "", period.toUpperCase()), stats);
-  const rows = node("div", "rows");
-  rows.tabIndex = 0;
-  const table = node("table", "decode-table");
-  table.setAttribute("aria-label", mode + " · " + period.toUpperCase());
-  const head = node("tr", "cols");
-  const thead = node("thead", "");
-  for (const [title, key] of columns) {
-    const th = node("th", key, title);
-    th.scope = "col";
-    head.append(th);
-  }
-  thead.append(head);
-  const body = node("tbody", "");
-  const empty = node("p", "empty", "No messages in this period.");
-  table.append(thead, body);
-  rows.append(table, empty);
-  side.append(header, rows);
-  return {side, head, body, stats, empty};
-}
-
-export class PeriodLists {
-  constructor(panel) {
-    const order = ["utc", "db", "fr", "message", "distance", "entity", "dt", "sgt", "call", "prefix", "bearing"];
-    this.columns = order.map(key => panel.columns.find(([, name]) => name === key));
-    this.root = node("div", "period-lists");
-    for (const period of periods) {
-      this[period] = column(panel.pane.dataset.mode, period, this.columns);
-      this.root.append(this[period].side);
+export class PeriodControls {
+  constructor(panel, refresh) {
+    this.filter = node("select", "period-filter");
+    this.filter.setAttribute("aria-label", panel.pane.dataset.mode + " period");
+    for (const name of ["All", "Even", "Odd"]) {
+      const option = node("option", "", name);
+      option.value = name.toLowerCase();
+      this.filter.append(option);
     }
-    const expand = node("button", "all-period-columns", "All columns");
-    expand.type = "button";
-    expand.setAttribute("aria-pressed", "false");
-    expand.onclick = () => {
-      expand.setAttribute("aria-pressed", String(this.root.classList.toggle("expanded")));
+    this.filter.value = "all";
+    this.filter.onchange = () => {
+      panel.rows.scrollTop = 0;
+      refresh();
     };
-    panel.engine.after(expand);
-    panel.pane.append(this.root);
-    panel.rows.hidden = true;
+    panel.engine.after(this.filter);
+    const header = node("div", "period-stats");
+    header.title = "New DXCC counts first appearances in this pane. Rarity is unavailable. Median uses known distances only.";
+    for (const period of periods) {
+      const group = node("span", "");
+      this[period] = node("span", "");
+      group.append(node("strong", "", period.toUpperCase()), this[period]);
+      header.append(group);
+    }
+    panel.rows.before(header);
   }
 
-  render(visible, rows, columns, invoke) {
-    const samples = visible.map(({period, dxInfo}) => ({
+  render(visible, invoke) {
+    const samples = visible.filter(row => row.period).map(({period, dxInfo}) => ({
       period, prefix: dxInfo?.prefix, distanceKm: dxInfo?.distanceKm, approximate: !!dxInfo?.approximate
     }));
-    this.samples = samples;
-    const update = result => {
-      if (this.samples !== samples) return;
-      for (const period of periods) {
-        this[period].stats.textContent = summaryText(rows[period].length, result?.[period]);
-      }
-    };
-    for (const period of periods) {
-      const list = this[period];
-      for (const th of list.head.children) th.hidden = columns[th.className] === false;
-      list.body.replaceChildren(...rows[period]);
-      list.empty.hidden = rows[period].length > 0;
+    const key = JSON.stringify(samples);
+    if (key !== this.key) {
+      this.key = key;
+      const update = result => {
+        if (this.key !== key) return;
+        for (const period of periods) {
+          const count = samples.filter(s => s.period === period).length;
+          this[period].textContent = summaryText(count, result?.[period]);
+        }
+      };
+      update();
+      if (samples.length) void invoke("period_summary", {samples}).then(update, () => update());
     }
-    update();
-    if (samples.length) void invoke("period_summary", {samples}).then(update, () => update());
+    const period = this.filter.value;
+    return period === "all" ? visible : visible.filter(row => row.period === period);
   }
 }
 

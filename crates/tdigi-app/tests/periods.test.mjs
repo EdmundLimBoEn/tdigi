@@ -8,6 +8,7 @@ function dom(t) {
   function element() {
     return {
       children: [], value: "", dataset: {}, classList: {add() {}, toggle() {}},
+      before(node) { this.previousElementSibling = node; },
       after(node) { this.nextElementSibling = node; },
       append(...nodes) { this.children.push(...nodes); },
       replaceChildren(...nodes) { this.children = nodes; },
@@ -21,12 +22,12 @@ function dom(t) {
   return element;
 }
 
-test("the FT4 tab preserves fractional UTC, filters both lists and ignores stale summaries", async t => {
+test("mode panes preserve fractional UTC, filter independently and ignore stale summaries", async t => {
   dom(t);
   const feed = new Feed();
   const pending = [];
   feed.history = {
-    mode: "ft4", hidden: new Set(), records: [], begin() {}, add() {}, finish() {},
+    refresh() { feed.render(feed.records, feed.state, true); }, hidden: new Set(), records: [], begin() {}, add() {}, finish() {},
     invoke: (cmd, args) => new Promise(resolve => pending.push({cmd, args, resolve})),
   };
   const state = {sessionId: 1, phase: "running", sessionRequested: {source: "file", slices: []}};
@@ -36,22 +37,33 @@ test("the FT4 tab preserves fractional UTC, filters both lists and ignores stale
     message: i === 2 ? "K0EDL K1ABC -05" : "CQ K1ABC FN42",
     dxInfo: {prefix: "K", distanceKm: 905, approximate: true},
   }));
+  rows.push({...rows[1], sequence:4, mode:"FT8", slotUtc:"2027-01-01T00:00:15Z"},
+    {...rows[0], sequence:5, mode:"JS8Call"});
   feed.render(rows, state);
-  const {even, odd} = feed.panels.get("ft4").periods;
-  const times = column => column.body.children.map(row => row.children[0].textContent);
-  assert.deepEqual(times(even), ["00:00:15", "00:00:00"]);
-  assert.deepEqual(times(odd), ["00:00:07.5"]);
+  const {even, odd, filter} = feed.panels.get("ft4").periods;
+  const cells = key => feed.panels.get(key).body.children[0].children.map(row => row.children[0]);
+  const times = key => cells(key).map(cell => cell.textContent);
+  assert.deepEqual(times("ft4"), ["00:00:15", "00:00:07.5", "00:00:00"]);
+  assert.deepEqual(cells("ft4").map(cell => cell.dataset.period), ["E","O","E"]);
+  assert.deepEqual(times("ft8"), ["00:00:15"]);
+  assert.deepEqual(times("js8"), ["00:00:00"]);
+  filter.value = "odd";
+  filter.onchange();
+  assert.deepEqual(times("ft4"), ["00:00:07.5"]);
+  assert.deepEqual(times("ft8"), ["00:00:15"]);
+  assert.deepEqual(times("js8"), ["00:00:00"]);
+  assert.equal(pending.length, 3);
   assert.equal(pending[0].cmd, "period_summary");
-  assert.deepEqual(pending[0].args.samples[1], {period:"odd", prefix:"K", distanceKm:905, approximate:true});
+  assert.deepEqual(pending[1].args.samples[1], {period:"odd", prefix:"K", distanceKm:905, approximate:true});
   feed.filter.value = "cq";
   feed.filter.onchange();
-  assert.deepEqual(times(even), ["00:00:00"]);
-  assert.equal(pending[1].args.samples.length, 2);
-  pending[1].resolve({even:{newDxcc:1, medianKm:905, approximate:true}});
-  pending[0].resolve({even:{newDxcc:2, medianKm:200}});
+  assert.deepEqual(times("ft4"), ["00:00:07.5"]);
+  assert.equal(pending[3].args.samples.length, 2);
+  pending[3].resolve({even:{newDxcc:1, medianKm:905, approximate:true}});
+  pending[1].resolve({even:{newDxcc:2, medianKm:200}});
   await Promise.resolve();
-  assert.match(even.stats.textContent, /1 decode .*1 new DXCC .*— rare .*Median ~905 km/);
-  assert.match(odd.stats.textContent, /— new DXCC .*Median —/);
+  assert.match(even.textContent, /1 decode .*1 new DXCC .*— rare .*Median ~905 km/);
+  assert.match(odd.textContent, /— new DXCC .*Median —/);
 });
 
 test("only CQ can send a period override and editing into a reply clears it", async t => {

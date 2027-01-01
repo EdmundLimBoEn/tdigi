@@ -7,7 +7,7 @@ use time::OffsetDateTime;
 
 impl Parity {
     pub fn observed(mode: Mode, utc: OffsetDateTime) -> Option<Self> {
-        if !matches!(mode, Mode::Ft8 | Mode::Ft4) {
+        if mode.period_nanos() == 0 {
             return None;
         }
         let index = utc.unix_timestamp_nanos().div_euclid(mode.period_nanos());
@@ -144,6 +144,29 @@ mod tests {
     use crate::transmit::schedule_slot;
     use std::time::Instant;
     use time::macros::datetime;
+
+    #[test]
+    fn js8_uses_the_decode_speed_and_streaming_modes_have_no_slot() {
+        let start = datetime!(2027-01-01 00:00 UTC);
+        for (mode, seconds) in [
+            (Mode::Js8, 15),
+            (Mode::Js8Fast, 10),
+            (Mode::Js8Turbo, 6),
+            (Mode::Js8Slow, 30),
+        ] {
+            let next = start + time::Duration::seconds(seconds);
+            assert_eq!(
+                Parity::observed(mode, next - time::Duration::NANOSECOND),
+                Some(Parity::Even)
+            );
+            assert_eq!(Parity::observed(mode, next), Some(Parity::Odd));
+            assert_eq!(
+                Parity::observed(mode, next + time::Duration::seconds(seconds)),
+                Some(Parity::Even)
+            );
+        }
+        assert_eq!(Parity::observed(Mode::Cw, start), None);
+    }
 
     #[test]
     fn directed_calls_follow_the_newest_sender_through_midnight() {

@@ -133,7 +133,7 @@ enum Command {
 
 #[derive(Subcommand)]
 enum M1 {
-    /// Summarize even and odd FT8 or FT4 periods in the last 500 JSONL rows.
+    /// Summarize even and odd FT8, FT4 or JS8 periods in the last 500 JSONL rows.
     Periods(periods::Periods),
     /// Check DXCC worked and confirmed status in a saved award store
     LookupAwards(lookup_awards::LookupAwards),

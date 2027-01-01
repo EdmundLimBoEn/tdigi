@@ -193,14 +193,17 @@ bundle this adapter. The Debian and Arch packages use system WSJT-X for
 reception and omit the adapter. Arm does not check encoder support.
 TDIGI prepares the waveform before starting audio or requesting PTT.
 
-### FT8 and FT4 periods
+### Receive periods and FT8 or FT4 replies
 
-Select the FT8 or FT4 tab to compare EVEN and ODD activity. FT8 periods
-start every 15 seconds. FT4 periods start every 7.5 seconds. The first
-period of each UTC minute is even. Each list shows the newest messages
-first. Use **All columns** to see the other enabled fields.
+**All** shows separate panes for each mode. Use the mode tabs to focus on
+one pane, or **Panes** to show and hide individual modes. The UTC column
+marks even slots **E** and odd slots **O**. FT8 uses 15 seconds and FT4
+uses 7.5 seconds. JS8Call uses 15, 10, 6 or 30 seconds for Normal, Fast,
+Turbo or Slow. Each UTC minute starts on an even slot.
 
-The count follows the message filter. Each DXCC prefix counts as new
+Use **All**, **Even** or **Odd** in a pane to filter its messages. Both
+summaries follow the global message filter and stay visible when you
+choose a single period. Each DXCC prefix counts as new
 once, in the period where it first appears in the displayed receive
 history. This measures first appearances in the current view, independent
 of your logbook. A dash means the information is unavailable. TDIGI has
@@ -228,9 +231,13 @@ Inspect the last 500 records without transmitting using
 
 ```sh
 tdigi m1 periods --mode ft4 --dial-hz 14080000 --grid OJ11 --input session.jsonl
+tdigi m1 periods --mode js8 --period odd --input session.jsonl
 ```
 
-The report also accepts replay JSONL. It uses the bundled country data
+Choose `--mode ft8`, `ft4` or `js8`. The report includes E/O markers.
+`--period all|even|odd` filters rows and keeps both summaries. JS8 uses
+the recorded profile and only structured DX information. The report
+also accepts replay JSONL. It uses the bundled country data for FT8 and FT4
 and reports unknown values as `null`. Omit `--dial-hz` to include all
 dials for the selected mode. Omit `--grid` if distances are unknown.
 

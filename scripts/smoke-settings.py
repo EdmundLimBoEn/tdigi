@@ -172,6 +172,8 @@ try:
     assert mixed["state"]["listen"]["audioStats"]["observedFrames"]>=4800
     all_feed=settings_obs["dx-all-feed"]["observation"]
     hidden_feed=settings_obs["dx-hidden-feed"]["observation"]
+    for feed in [all_feed, hidden_feed]:
+        assert all(row["pane"] == row["mode"] for row in feed["rows"]), feed
     assert not all_feed["panes"]["JS8Call"]["hidden"] and all_feed["panes"]["FT8"]["width"]>0
     assert all(hidden_feed["panes"][mode]["hidden"] for mode in ("JS8Call","Olivia","RTTY"))
     assert hidden_feed["panes"]["FT8"]["width"] > 0 and not any(r["mode"] in ("JS8Call","Olivia","RTTY") for r in hidden_feed["rows"])

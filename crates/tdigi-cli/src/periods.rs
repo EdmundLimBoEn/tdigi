@@ -25,8 +25,11 @@ pub struct Periods {
     /// TDIGI receive output captured with --jsonl.
     #[arg(long)]
     input: PathBuf,
-    #[arg(long, value_parser = ["ft8", "ft4"])]
+    #[arg(long, value_parser = ["ft8", "ft4", "js8"])]
     mode: String,
+    /// Filter the rows. Both summaries always cover the selected mode.
+    #[arg(long, default_value="all", value_parser=["all","even","odd"])]
+    period: String,
     /// Only include decodes on this dial frequency.
     #[arg(long)]
     dial_hz: Option<i64>,
@@ -39,12 +42,21 @@ pub struct Periods {
 struct Row {
     kind: String,
     mode: String,
+    profile: Option<String>,
+    dx: Option<Dx>,
     utc: String,
     dial_hz: i64,
     provenance: String,
     message: String,
     low_confidence: Option<bool>,
     rf_epoch: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct Dx {
+    prefix: String,
+    distance_km: Option<u32>,
+    approx: bool,
 }
 
 fn read(path: &Path) -> Result<VecDeque<Row>> {
@@ -64,35 +76,60 @@ impl Periods {
         if !self.grid.is_empty() && dx_info::grid_position(&self.grid).is_none() {
             return Err("Enter a valid Maidenhead grid.".into());
         }
-        let mode = if self.mode == "ft4" {
-            Mode::Ft4
-        } else {
-            Mode::Ft8
+        let modes: &[Mode] = match self.mode.as_str() {
+            "ft4" => &[Mode::Ft4],
+            "ft8" => &[Mode::Ft8],
+            _ => &[Mode::Js8, Mode::Js8Fast, Mode::Js8Turbo, Mode::Js8Slow],
         };
         let countries = CountryFile::bundled();
         let mut samples = Vec::new();
+        let mut rows = Vec::new();
         for row in read(&self.input)? {
             if row.kind != "digital"
-                || row.mode != mode.to_string()
+                || row.mode != modes[0].to_string()
                 || self.dial_hz.is_some_and(|dial| dial != row.dial_hz)
             {
                 continue;
             }
+            let mode = *modes
+                .iter()
+                .find(|mode| mode.profile() == row.profile.as_deref())
+                .ok_or("Missing or unsupported decode profile.")?;
             let utc = OffsetDateTime::parse(&row.utc, &Rfc3339)?;
-            let dx = parse_message(&row.message).and_then(|p| {
-                dx_info::for_call(&countries, &p.sender, p.grid.as_deref(), &self.grid)
-            });
+            let period = Parity::observed(mode, utc).unwrap();
+            // JS8 text is arbitrary. Only trust structured DX data for it.
+            let dx = if mode.is_jt9() {
+                parse_message(&row.message)
+                    .and_then(|p| {
+                        dx_info::for_call(&countries, &p.sender, p.grid.as_deref(), &self.grid)
+                    })
+                    .map(|info| Dx {
+                        prefix: info.prefix,
+                        distance_km: info.distance_km,
+                        approx: info.approximate,
+                    })
+            } else {
+                row.dx
+            };
             samples.push(Sample {
-                period: Parity::observed(mode, utc).unwrap(),
+                period,
                 distance_km: dx.as_ref().and_then(|info| info.distance_km),
-                approximate: dx.as_ref().is_some_and(|info| info.approximate),
+                approximate: dx.as_ref().is_some_and(|info| info.approx),
                 prefix: dx.map(|info| info.prefix),
             });
+            if matches!(
+                (self.period.as_str(), period),
+                ("all", _) | ("even", Parity::Even) | ("odd", Parity::Odd)
+            ) {
+                rows.push(serde_json::json!({"utc":row.utc,"period":period,"marker":if period==Parity::Even {"E"} else {"O"},
+                    "mode": row.mode,"profile": row.profile, "dial_hz":row.dial_hz, "message":row.message}));
+            }
         }
+        let stats = summarize(samples);
         writeln!(
             std::io::stdout().lock(),
             "{}",
-            serde_json::to_string(&summarize(samples))?
+            serde_json::json!({"even":stats.even,"odd":stats.odd,"rows":rows})
         )?;
         Ok(())
     }

@@ -448,8 +448,6 @@ feed.render([{ ...record, sessionId: 1, sequence: 100, dxInfo: { call: "JA1ABC",
   distanceKm: null, bearingDeg: null, approximate: true } }], state, true);
 assert.equal(feed.panels.get("ft8").body.children[0].children.find(cell => cell.className === "distance").textContent, "");
 
-// The Call history layout shows one combined log, so hidden modes are checked
-// through the saved hidden_modes rather than the old per-pane grid columns.
 for (const [revision, hidden_modes] of [
   [2, ["FT4", "JS8Call"]],
   [3, ["FT4"]],

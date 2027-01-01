@@ -146,7 +146,9 @@ def run(config, filename, capture=False, compact=False, env=None):
     print("Webview observation:", report)
     return data
 
-LOG_COLUMNS = ["UTC", "SGT", "Mode", "dB", "DT", "Hz", "Message", "Call", "DXCC", "km"]
+def pane_columns(mode):
+    signal = ["dB", "DT"] if mode in ("FT8", "FT4") else ["SNR"] if mode == "JS8Call" else []
+    return ["UTC", "SGT", *signal, "Freq", "Call", "DXCC", "km", "Message" if signal else "Text"]
 
 def assert_layout(data, expected_slices, expected_band):
     layout = data["layout"]
@@ -165,7 +167,7 @@ def assert_layout(data, expected_slices, expected_band):
         whole, fraction = f'{marker["dialHz"] / 1e6:.6f}'.split(".")
         assert marker["label"] == marker["mode"] + " " + whole + "." + fraction.rstrip("0").ljust(3, "0"), marker
     for panel in layout["panels"]:
-        assert panel["headers"] == LOG_COLUMNS, panel
+        assert panel["headers"] == pane_columns(panel["mode"]), panel
         assert all(row["mode"] == panel["mode"] for row in panel["rows"]), panel
         for row in panel["rows"]:
             observed, = [r for r in data["rows"] if r["cells"][-1] == row["message"]]
@@ -289,7 +291,7 @@ def assert_mixed(combined):
         slice_name, dial, utc, mode, df = oracle[record["message"]]
         assert (record["slice"], record["dialHz"], record["slotUtc"], record["mode"]) == (slice_name, int(dial), utc, mode), record
         assert abs(record["dfHz"] - int(df)) <= 4, record
-    # The unified log has room for all four golden rows at 1440×900.
+    # Both mode panes should expose their golden rows at 1440×900.
     assert Counter((row["cells"][2], row["cells"][-1]) for row in combined["rows"]) == Counter(
         (mode, message) for _, _, _, mode, _, message in expected_combined), combined
     for row in combined["rows"]:
@@ -301,9 +303,12 @@ def assert_mixed(combined):
 
 assert_mixed(combined)
 history = combined["layout"]["historyCheck"]
-assert history["order"] == ["K2ABC W1XYZ -09", "CQ K1ABC FN42", "K1ABC W9XYZ -12", "CQ K2ABC FN31"], history
+assert history["order"] == ["CQ K1ABC FN42", "K1ABC W9XYZ -12", "K2ABC W1XYZ -09", "CQ K2ABC FN31"], history
 assert history["station"] == history["marker"] == "K1ABC" and history["jump"] == "CQ K1ABC FN42", history
 assert history["menu"] and history["hidden"] == ["K2ABC W1XYZ -09", "CQ K2ABC FN31"], history
+assert history["restoredPanes"] == history["order"], history
+assert history["markers"] == ["E", "E", "O", "E"], history
+assert history["odd"] == history["order"][:3], history
 assert history["single"] == ["FT8", "FT8"] and history["restored"] == history["order"], history
 assert history["cq"] == ["CQ K1ABC FN42", "CQ K2ABC FN31"], history
 compact = run("m3-ft8-ft4-file.yaml", "compact-replay.json", capture=True, compact=True)
@@ -313,9 +318,11 @@ assert numeric["width"] == 1024 and len(numeric["panels"]) == 6, numeric
 for panel in numeric["panels"]:
     assert all(cell["fits"] for cell in panel["cells"]), panel
     texts = [cell["text"] for cell in panel["cells"]]
-    expected_cells = ["16:00:15", "00:00:15"] + (
-        ["—", "—", "700"] if panel["mode"] == "CW" else
-        ["-24", "-0.2", "1500" if panel["mode"] in ("RTTY", "Olivia") else "2200"])
+    expected_cells = ["16:00:15", "00:00:15"] + {
+        "FT8": ["-24", "-0.2", "2200"], "FT4": ["-24", "-0.2", "2200"],
+        "JS8Call": ["-24", "14.076.200"], "CW": ["14.074.700"],
+        "RTTY": ["14.075.500"], "Olivia": ["14.075.500"]
+    }[panel["mode"]]
     assert texts == expected_cells, panel
 # Native discovery still finds the system decoder when PATH is empty.
 empty_path = tmp / "no-decoder-path"
@@ -347,7 +354,7 @@ for record in cw["records"]:
     assert record["snrDb"] is None and record["dtS"] is None, record
 panel, = [panel for panel in cw["layout"]["panels"] if panel["mode"] == "CW"]
 assert panel["active"] == "false" and panel["slices"] == "cw", panel
-assert panel["headers"] == LOG_COLUMNS, panel
+assert panel["headers"] == pane_columns(panel["mode"]), panel
 assert len(panel["rows"]) == 1 and panel["rows"][0]["message"] == "CQ TEST", panel
 assert [marker["label"] for marker in cw["layout"]["markers"]] == ["CW 14.0593"], cw
 assert len(cw["rows"]) == 1 and cw["rows"][0]["cells"][2] == "CW" and cw["rows"][0]["cells"][-1] == "CQ TEST", cw
@@ -356,7 +363,7 @@ rtty = run("rtty.yaml", "rtty-replay.json", capture="tdigi-rtty-replay.png")
 assert rtty["phase"] == "finished" and rtty["error"] is None, rtty
 assert "".join(r["message"] for r in rtty["records"]) == "CQ TEST 73", rtty
 panel, = [p for p in rtty["layout"]["panels"] if p["mode"] == "RTTY"]
-assert panel["active"] == "false" and panel["headers"] == LOG_COLUMNS, panel
+assert panel["active"] == "false" and panel["headers"] == pane_columns(panel["mode"]), panel
 assert panel["rows"][0]["message"] == "CQ TEST 73", panel
 
 psk = run("psk.yaml", "psk-replay.json", capture="tdigi-psk31-replay.png")
@@ -371,7 +378,7 @@ for tones in (8, 16):
     assert oli["phase"] == "finished" and oli["error"] is None, oli
     assert "".join(r["message"] for r in oli["records"]) == "CQ TEST 73", oli
     panel, = [p for p in oli["layout"]["panels"] if p["mode"] == "Olivia"]
-    assert panel["active"] == "false" and panel["headers"] == LOG_COLUMNS, panel
+    assert panel["active"] == "false" and panel["headers"] == pane_columns(panel["mode"]), panel
     assert "".join(row["message"] for row in reversed(panel["rows"])) == "CQ TEST 73", panel
     negative = run(f"olivia{tones}-lsb.yaml", f"olivia{tones}-lsb-replay.json")
     assert negative["phase"] == "finished" and not negative["records"], negative
@@ -384,7 +391,7 @@ if (tmp / "examples" / "js8.yaml").exists():
     assert record["message"] == js8_expected and record["mode"] == "JS8Call", record
     assert record["dialHz"] == 14078000 and abs(record["dfHz"] - 1500) <= 5, record
     panel, = [p for p in js8["layout"]["panels"] if p["mode"] == "JS8Call"]
-    assert panel["active"] == "false" and panel["headers"] == LOG_COLUMNS, panel
+    assert panel["active"] == "false" and panel["headers"] == pane_columns(panel["mode"]), panel
     assert panel["rows"][0]["message"] == js8_expected, panel
 
     # One IQ capture drives both JT9 workers, JS8 and five streaming channels.

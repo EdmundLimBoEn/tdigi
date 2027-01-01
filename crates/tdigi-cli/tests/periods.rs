@@ -41,3 +41,40 @@ fn ft4_periods_split_half_seconds_and_preserve_unknowns() {
         Some(&serde_json::Value::Null)
     );
 }
+
+#[test]
+fn js8_filters_by_actual_speed_without_treating_free_text_as_ft8() {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    for (mode, profile, utc) in [
+        ("FT8", None, "15"),
+        ("JS8Call", Some("Normal"), "15"),
+        ("JS8Call", Some("Fast"), "10"),
+        ("JS8Call", Some("Turbo"), "06"),
+        ("JS8Call", Some("Slow"), "30"),
+        ("JS8Call", Some("Slow"), "15"),
+    ] {
+        writeln!(file, "{}",serde_json::json!({"kind":"digital","mode":mode,"profile":profile,"dial_hz":14078000,
+            "utc":format!("2027-01-01T00:00:{utc}Z"),"provenance":"replay","message":"CQ K1ABC FN42"})).unwrap();
+    }
+    for (filter, count, marker) in [("all", 5, "O"), ("odd", 4, "O"), ("even", 1, "E")] {
+        let out = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+            .args([
+                "m1", "periods", "--mode", "js8", "--period", filter, "--input",
+            ])
+            .arg(file.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(data["odd"]["count"], 4);
+        assert_eq!(data["even"]["count"], 1);
+        assert_eq!(data["odd"]["newDxcc"], serde_json::Value::Null);
+        let rows = data["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), count);
+        assert_eq!(rows[0]["marker"], marker);
+        assert!(
+            rows.iter()
+                .all(|r| r["mode"] == "JS8Call" && (filter == "all" || r["period"] == filter))
+        );
+    }
+}
