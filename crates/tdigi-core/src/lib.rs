@@ -12,6 +12,7 @@ pub mod dx_info;
 pub mod dxcc;
 pub mod js8;
 pub mod listen;
+pub mod logbook;
 pub mod qrz;
 pub mod radio;
 pub mod recording;

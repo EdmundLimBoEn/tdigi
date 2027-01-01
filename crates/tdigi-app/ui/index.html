@@ -91,6 +91,7 @@
     <button id="spot-settings">Cluster settings</button>
   </div>
   <select id="filter" aria-label="Show"><option value="all">All messages</option><option value="cq">CQ only</option><option value="mine">My call</option></select>
+  <button id="open-log" aria-haspopup="dialog" aria-controls="qso-log">QSO log</button>
   <button id="columns" title="Decode columns" aria-label="Decode columns"><svg viewBox="0 0 20 20"><path d="M2 6h9m4 0h3M2 14h3m4 0h9"/><circle cx="13" cy="6" r="2"/><circle cx="7" cy="14" r="2"/></svg></button>
   <button id="pane-menu" popovertarget="pane-options">Panes ▾</button>
   <button id="panes" aria-haspopup="dialog" aria-controls="drawer" disabled>Panes settings</button>
@@ -132,10 +133,38 @@
     <span id="sgt">SGT —</span><span id="utc">UTC —</span>
   </div>
 </footer>
+<dialog id="qso-log" aria-labelledby="log-title">
+  <header><h2 id="log-title">QSO log</h2><button id="log-new">Log completed QSO…</button><button id="log-close">Close</button></header>
+  <form id="log-search"><input type="search" name="query" aria-label="Search contacts" placeholder="Call, band, mode or comment"><button>Search</button></form>
+  <p id="log-status" role="status"></p>
+  <div id="log-results"></div>
+  <div class="log-actions"><button id="log-prev">Previous</button><span id="log-page"></span><button id="log-next">Next</button></div>
+  <h3>Import ADIF</h3>
+  <p>Check for duplicates before importing. Existing contacts stay unchanged. Imports and edits are local only.</p>
+  <input id="log-file" type="file" accept=".adi,.adif" aria-label="ADIF file">
+  <div class="log-actions"><button id="log-check">Check duplicates</button><button id="log-import">Import ADIF</button></div>
+  <h3>Save a copy to Downloads</h3>
+  <p>ADIF uses ASCII. Back up the database to keep all text.</p>
+  <div class="log-actions"><button id="log-export">Export ADIF</button><button id="log-backup">Back up database</button></div>
+</dialog>
+<dialog id="log-editor" aria-labelledby="log-edit-title">
+  <form id="log-edit">
+    <header><h2 id="log-edit-title">Edit contact</h2><button type="button" id="log-cancel">Cancel</button></header>
+    <p>Use UTC dates (YYYYMMDD) and times (HHMM or HHMMSS). For FT4 or JS8, set mode to MFSK and enter the submode.</p>
+    <div class="fields" id="log-fields"></div>
+    <details><summary>Other ADIF fields</summary><pre id="log-extra"></pre></details>
+    <p id="log-error" role="alert"></p>
+    <div class="log-actions"><button>Save changes</button><button type="button" id="log-delete">Delete contact</button></div>
+  </form>
+</dialog>
 <dialog id="log-contact">
   <form id="contact-form">
     <header><h2>Log completed QSO</h2><button type="button" id="contact-cancel">Cancel</button></header>
     <p id="contact-summary"></p>
+    <div class="fields" id="contact-manual" hidden>
+      <label>DX call<input name="call" required></label>
+      <label>Mode<select name="mode"><option>FT8</option><option>FT4</option><option>JS8</option><option>RTTY</option><option>CW</option><option>PSK31</option><option>OLIVIA</option><option>OLIVIA16</option></select></label>
+    </div>
     <p>Confirm you worked this station. Check the UTC times and transmit frequency before logging.</p>
     <label>Start (UTC)<input type="datetime-local" step="1" required name="start"></label>
     <label>End (UTC)<input type="datetime-local" step="1" required name="end"></label>
@@ -144,6 +173,14 @@
     <div class="fields">
       <label>Report sent<input name="sent" required></label>
       <label>Report received<input name="received" required></label>
+    </div>
+    <div class="fields">
+      <label>Station callsign<input name="station" placeholder="From settings"></label>
+      <label>My grid<input name="mygrid" placeholder="From settings"></label>
+      <label>Operator<input name="operator"></label>
+      <label>Comment<input name="comment" maxlength="256"></label>
+      <label>QSL sent<select name="qslSent"><option value="">Unknown</option><option value="Y">Yes</option><option value="N">No</option><option value="R">Requested</option><option value="Q">Queued</option><option value="I">Ignore</option></select></label>
+      <label>QSL received<select name="qslReceived"><option value="">Unknown</option><option value="Y">Yes</option><option value="N">No</option><option value="R">Requested</option><option value="I">Ignore</option></select></label>
     </div>
     <p id="contact-error" role="alert"></p>
     <button type="submit">Log QSO</button>

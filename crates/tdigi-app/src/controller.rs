@@ -1422,7 +1422,7 @@ impl Controller {
         !inner.closing && inner.settings.reporting.qrz_upload
     }
 
-    /// Announce a logged contact to WSJT-X UDP listeners (types 5 and 12).
+    /// Save locally before optional WSJT-X announcements or QRZ uploads.
     /// Blank My Call / My Grid are filled from Station Details.
     pub fn log_qso(
         &self,
@@ -1437,23 +1437,36 @@ impl Controller {
             qso.my_grid = inner.settings.station.grid.clone();
         }
         qso.dx_call = qso.dx_call.trim().to_ascii_uppercase();
-        qso.validate()
+        let auto_upload = inner.settings.reporting.qrz_upload;
+        let udp_enabled = inner.settings.reporting.wsjtx_udp.enabled;
+        drop(inner);
+        tdigi_core::logbook::Logbook::open()
+            .and_then(|mut log| log.add(&qso))
             .map_err(|e| CommandError::new("Config", e, Some("qso")))?;
+        let inner = self.0.lock().unwrap();
         inner.callsigns.remember(&qso.dx_call);
         inner.callsigns.remember(&qso.my_call);
-        let upload = manual || inner.settings.reporting.qrz_upload;
-        let announce = if inner.settings.reporting.wsjtx_udp.enabled || !upload {
-            inner
-                .wsjtx
-                .log_qso(qso.clone())
-                .map_err(|e| CommandError::new("Config", e, Some("wsjtx_udp")))
+        let upload = manual || (auto_upload && inner.settings.reporting.qrz_upload);
+        let announce = if udp_enabled && inner.settings.reporting.wsjtx_udp.enabled {
+            inner.wsjtx.log_qso(qso.clone()).map_err(|e| {
+                CommandError::new(
+                    "Config",
+                    format!("Saved locally. WSJT-X announcement failed: {e}"),
+                    Some("wsjtx_udp"),
+                )
+            })
         } else {
             Ok(())
         };
         drop(inner);
         if upload {
-            tdigi_core::qrz::Outbox::log(&qso, manual)
-                .map_err(|e| CommandError::new("Config", e, Some("qrz")))?;
+            tdigi_core::qrz::Outbox::log(&qso, manual).map_err(|e| {
+                CommandError::new(
+                    "Config",
+                    format!("Saved locally. QRZ upload failed: {e}"),
+                    Some("qrz"),
+                )
+            })?;
         }
         announce
     }

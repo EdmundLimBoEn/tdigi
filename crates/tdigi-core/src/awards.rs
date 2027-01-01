@@ -358,7 +358,7 @@ impl AwardIndex {
 
 // Older stores may contain malformed extensions. Only complete Maidenhead
 // pairs can establish a location or increase its precision.
-fn grid_prefix(grid: &str) -> &str {
+pub(crate) fn grid_prefix(grid: &str) -> &str {
     let mut end = 0;
     let (pairs, _) = grid.as_bytes().as_chunks::<2>();
     for (i, pair) in pairs.iter().take(6).enumerate() {

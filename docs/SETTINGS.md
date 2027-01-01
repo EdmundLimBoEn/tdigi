@@ -220,6 +220,7 @@ credential store. If the store is unavailable when saving on Linux or macOS,
 TDIGI writes a separate `qrz.key` in its config directory with mode `0600`.
 The key is never part of the YAML profile.
 
+Open the [local QSO log](LOGBOOK.md) to enter, search, edit or back up contacts.
 In Call history, select a signal, choose **Log completed QSO…**, check the
 station, UTC times, transmit frequency and reports, then choose **Log QSO**.
 **Upload to QRZ** requests a single upload even if automatic uploads are off.
@@ -243,8 +244,9 @@ trusted station profile. For example, with this contact in `contact.json`
  "reportSent":"-08","reportReceived":"-12"}
 ```
 
-`tdigi log-qso --settings config.yaml contact.json log.adi` appends to
-the local ADIF file and attempts upload if enabled. The station callsign
+`tdigi log-qso --settings config.yaml contact.json` saves to the shared
+desktop log. Add `log.adi` as a final argument to append to a standalone
+ADIF file instead. Both forms attempt upload if enabled. The station callsign
 and grid default to the profile. After an upload error, retry via the
 outbox to avoid appending another local copy.
 

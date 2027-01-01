@@ -326,3 +326,18 @@ label[for=websdr-opt-in] { display:flex;align-items:center;gap:8px; }
   #spot-filters select { padding-inline:4px; }
   #spots table { min-width:800px; }
 }
+
+#qso-log { width:min(820px,100vw); }
+#qso-log h2 { flex:1; }
+#log-search,.log-actions { display:flex;align-items:center;gap:10px;margin:12px 0; }
+#log-search input { margin:0; }
+#log-results { max-height:40vh;overflow:auto;background:var(--bg);padding:8px; }
+#log-results button { display:grid;grid-template-columns:1.2fr 2.3fr .7fr 1fr 1.2fr .7fr;
+  gap:8px;text-align:left;font:13px var(--mono);width:100%;border-radius:0;padding:9px; }
+#log-results button:not(:hover) { background:transparent;border-bottom:1px solid var(--line); }
+#log-results span { overflow:hidden;text-overflow:ellipsis; }
+#log-results span:first-child { color:var(--focus); }
+#log-extra { white-space:pre-wrap;overflow-wrap:anywhere; }
+#log-status,#log-error { color:var(--focus);overflow-wrap:anywhere; }
+#log-editor label { margin-top:2px; }
+#log-editor details { margin-top:16px; }

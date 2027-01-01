@@ -1,4 +1,4 @@
-use std::{fs, io::Write, path::PathBuf};
+use std::{io::Write, path::PathBuf};
 use tdigi_core::{
     Result,
     qrz::{self, Outbox},
@@ -75,25 +75,22 @@ pub fn run(command: Command) -> Result<()> {
     Ok(())
 }
 
-pub fn log(settings: PathBuf, contact: PathBuf, logbook: PathBuf) -> Result<()> {
+pub fn log(settings: PathBuf, contact: PathBuf, logbook: Option<PathBuf>) -> Result<()> {
     let settings = Settings::load(&settings, true)?;
-    let mut qso: LoggedQso = serde_json::from_reader(fs::File::open(contact)?)?;
+    let mut qso: LoggedQso = serde_json::from_reader(tdigi_core::regular_file::reader(&contact)?)?;
     if qso.my_call.trim().is_empty() {
         qso.my_call = settings.station.call;
     }
     if qso.my_grid.trim().is_empty() {
         qso.my_grid = settings.station.grid;
     }
-    qso.validate()?;
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(logbook)?;
-    let adif = qso.adif(env!("CARGO_PKG_VERSION"));
-    writeln!(file, "{}", adif.split_once("<EOH>").unwrap().1.trim())?;
-    file.sync_all()?;
+    if let Some(path) = logbook {
+        tdigi_core::logbook::append(&path, &qso)?;
+    } else {
+        tdigi_core::logbook::Logbook::open()?.add(&qso)?;
+    }
     if settings.reporting.qrz_upload {
-        Outbox::log(&qso, true)?;
+        Outbox::log(&qso, true).map_err(|e| format!("Saved locally. QRZ upload failed: {e}"))?;
     }
     Ok(())
 }

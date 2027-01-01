@@ -5,6 +5,7 @@ mod audio;
 mod awards;
 mod controller;
 mod discovery;
+mod logbook;
 mod picker;
 #[cfg(any(test, target_os = "linux"))]
 mod pinch;
@@ -1291,6 +1292,7 @@ fn main() {
             apply_settings,
             revoke_reporting,
             wsjtx_log_qso,
+            logbook::local_log,
             test_qrz_key,
             qrz_history,
             retry_qrz_upload,

@@ -41,6 +41,10 @@ pub struct LoggedQso {
     pub exchange_received: String,
     #[serde(default)]
     pub propagation_mode: String,
+    #[serde(default)]
+    pub qsl_sent: String,
+    #[serde(default)]
+    pub qsl_received: String,
 }
 
 mod rfc3339 {
@@ -114,8 +118,17 @@ impl LoggedQso {
         if !crate::reporter::valid_call(&self.dx_call) {
             return Err("Logged QSO: invalid DX call".into());
         }
+        if !matches!(self.qsl_sent.as_str(), "" | "Y" | "N" | "R" | "Q" | "I")
+            || !matches!(self.qsl_received.as_str(), "" | "Y" | "N" | "R" | "I")
+        {
+            return Err("Logged QSO: invalid QSL status".into());
+        }
         for grid in [&self.dx_grid, &self.my_grid] {
-            if !grid.is_empty() && !crate::settings::valid_grid(grid) {
+            if !grid.is_empty()
+                && (grid.trim().is_empty()
+                    || grid.trim().len() > 8
+                    || crate::awards::grid_prefix(grid.trim()) != grid.trim())
+            {
                 return Err("Logged QSO: invalid grid".into());
             }
         }
@@ -215,6 +228,8 @@ impl LoggedQso {
             ("stx_string", &self.exchange_sent),
             ("srx_string", &self.exchange_received),
             ("prop_mode", &self.propagation_mode),
+            ("qsl_sent", &self.qsl_sent),
+            ("qsl_rcvd", &self.qsl_received),
         ] {
             adif::write_field(&mut out, name, value);
         }
@@ -248,6 +263,8 @@ mod tests {
             exchange_sent: "".into(),
             exchange_received: "".into(),
             propagation_mode: "".into(),
+            qsl_sent: String::new(),
+            qsl_received: String::new(),
         }
     }
 
@@ -305,7 +322,7 @@ mod tests {
         let text = qso(Mode::Ft8).adif("0.1.0");
         assert_eq!(
             text,
-            "\n<adif_ver:5>3.1.0\n<programid:5>TDIGI\n<programversion:5>0.1.0\n<EOH>\n\
+            "\n<adif_ver:5>3.1.8\n<programid:5>TDIGI\n<programversion:5>0.1.0\n<EOH>\n\
              <call:6>JA1ABC <gridsquare:4>PM95 <mode:3>FT8 <rst_sent:3>-08 <rst_rcvd:3>-12 \
              <qso_date:8>20261213 <time_on:6>040000 <qso_date_off:8>20261213 <time_off:6>040130 \
              <band:3>20m <freq:9>14.075512 <station_callsign:5>K0EDL <my_gridsquare:6>OJ11xi \
