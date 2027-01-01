@@ -410,8 +410,16 @@ mod tests {
                 .merge(adif::parse(payload, &countries).unwrap())
                 .unwrap();
         }
-        assert_eq!(store.qsos().count(), 2);
-        for mode in ["OLIVIA 8/500", "OLIVIA 16/500", "Olivia"] {
+        let mut stored: Vec<_> = store.qsos().map(|qso| qso.mode.as_str()).collect();
+        stored.sort_unstable();
+        let profiles = [
+            "OLIVIA 16/500",
+            "OLIVIA 32/1000",
+            "OLIVIA 8/250",
+            "OLIVIA 8/500",
+        ];
+        assert_eq!(stored, profiles);
+        for mode in profiles.into_iter().chain(["Olivia"]) {
             assert!(store.index().status(339, "20m", mode).band_mode_worked);
         }
     }
