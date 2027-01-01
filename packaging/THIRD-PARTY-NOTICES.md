@@ -73,7 +73,7 @@ are excluded from DXCC novelty. The original permission notice is in
    TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
    SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-JS8Call 2.2 and the TDIGI JS8 text adapter are optional, separately installed
+JS8Call 2.2 and the TDIGI text and encoding adapters are optional, separately installed
 GPL-3.0-or-later components (legacy decoder lib: GPL-3); see
 `helpers/js8/README.md` for the exact source pin, build instructions and
 distribution obligations. No JS8 decoder or adapter binaries are included in
@@ -86,9 +86,9 @@ https://github.com/w1hkj/fldigi/tree/61b97f4133c488063f3de1795c894d22d5032e8a
 The exact table and TDIGI receiver implementation are included in the
 matching TDIGI source archive; the project LICENSE contains GPLv3.
 
-The Olivia receiver includes eight pinned fldigi Jalocha headers (copyright
+The Olivia modem includes eight pinned fldigi Jalocha headers (copyright
 Pawel Jalocha 1999–2004 and David Freese W1HKJ 2019, GPL-3.0-or-later),
-their COPYING, one portability patch and TDIGI's RX-only adapter in
+their COPYING, one portability patch and TDIGI's receive and transmit adapter in
 `crates/tdigi-core/vendor/olivia/`. All corresponding source and build
 instructions are in the TDIGI archive; see that directory's README.
 The test waveform generator is not part of the shipped application.

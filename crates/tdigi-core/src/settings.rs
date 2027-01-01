@@ -251,7 +251,8 @@ impl DecodeSettings {
     pub fn hides(exclusion: Mode, mode: Mode) -> bool {
         exclusion == mode
             || (exclusion == Mode::Js8 && mode.js8_speed().is_some())
-            || (exclusion == Mode::Olivia && mode == Mode::Olivia16)
+            || (exclusion == Mode::Olivia
+                && matches!(mode, Mode::Olivia16 | Mode::Olivia8Narrow | Mode::Olivia32))
     }
 
     pub fn visible(&self, mode: Mode) -> bool {
@@ -1379,6 +1380,8 @@ impl Settings {
                         Mode::Psk31 => ("psk31", "psk31"),
                         Mode::Olivia => ("olivia", "olivia"),
                         Mode::Olivia16 => ("olivia16", "olivia"),
+                        Mode::Olivia8Narrow => ("olivia8-250", "olivia"),
+                        Mode::Olivia32 => ("olivia32", "olivia"),
                         Mode::Js8 => ("js8", "js8call"),
                         Mode::Js8Fast => ("js8-fast", "js8call"),
                         Mode::Js8Turbo => ("js8-turbo", "js8call"),

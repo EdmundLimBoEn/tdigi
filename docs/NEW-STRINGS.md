@@ -146,6 +146,27 @@ Working English placeholders for Edmund to revise. Defined in `crates/tdigi-core
 | `tx.invalid_ptt_address` | Invalid CAT address. Use a numeric IP and port. | The CAT PTT address is not a numeric socket address. |
 | `tx.invalid_ptt_port` | Invalid PTT serial port. | The serial PTT port is empty or contains invalid text. |
 
+## Text TX for JS8, RTTY and Olivia (pending Edmund)
+
+Working English in `ui/digital.js`, `ui/index.html`, `ui/preferences.js`,
+`src/digital.rs` and `transmit/digital/`.
+
+| Context | Placeholders |
+| --- | --- |
+| Entry and fields | Text TX · JS8, RTTY and Olivia · Mode · Dial (Hz) · Continuous limit (s) · Message |
+| Profiles | JS8 Normal · JS8 Fast · JS8 Turbo · JS8 Slow · RTTY 45.45 / 170 · Olivia 8/250 · Olivia 8/500 · Olivia 16/500 · Olivia 32/1000 |
+| Actions | Save WAV · Simulate · Close · Arm radio · Send on radio · Stop TX |
+| Settings | Transmit watchdog (15–60 seconds) · Choose a watchdog between 15 and 60 seconds. |
+| Limits | Use 1500 Hz audio. The watchdog takes priority. RTTY and Olivia have a 50% duty limit. |
+| Confirmation | Confirm your licence covers {profile} at {dial} Hz. Arm the radio for this message? |
+| Simulation | Confirm licence coverage and arm one loopback message? No radio or speaker is used. |
+| Status | Reply opposite {UTC} · Armed for one message · Checking the waveform… · Checking and sending to loopback… Press Stop TX to cancel. · Saved {path} · {text} · Loopback complete · {text} |
+| Inhibits | Start the matching IC-705 or G90 receiver with CAT and check the dial. · Arm expired. Press Stop TX and try again. · Press Stop TX before changing outputs. |
+| Timing | Invalid continuous TX duty record. · Message exceeds the transmit limit or watchdog. · Continuous TX cooling down. Wait for the duty limit to reset. · Only JS8 replies take an observed slot. · Observed UTC is not a JS8 slot boundary. |
+| Audio | Use 1500 Hz audio and a continuous limit of 1 to 60 seconds. · Olivia encoder failed or exceeded 60 seconds. · Character unavailable in US ITA2. |
+| Verification | Decoded text did not match the message. · JS8 checksum failed. · JS8 message incomplete or ambiguous. · Unexpected JS8 encoder response. · Invalid JS8 tones or Costas array. |
+| Output | Downloads unavailable. · No local data directory. · Loopback PTT lost. · Incomplete loopback capture. · Loopback ready. Press Ctrl+C to stop. · Loopback audio captured and PTT released. · Decoded {text} |
+
 ## WSJT-X UDP output
 
 Working English placeholders for Edmund to revise. Defined in `crates/tdigi-app/ui/index.html`, `crates/tdigi-app/ui/preferences.js`, `crates/tdigi-cli/src/wsjtx.rs` and `WsjtxUdpSettings` / `LoggedQso::validate` in `crates/tdigi-core`.
@@ -1274,8 +1295,8 @@ Working English placeholders for the new advanced settings, decode headings, too
 | `feed.approximate` | Approximate: DXCC country centre | Tooltip on estimated distance and bearing. |
 | `settings.mode_required` | Keep at least one decoder mode visible | Validation when every mode is hidden. |
 | `settings.plan_mode_required` | Enable at least one decoder mode used by this receive plan | Validation when the plan has no remaining decoder slices. |
-| `cli.disable_mode_help` | Skip a mode for this session. Repeat as needed. Use js8call for all speeds or olivia for both profiles | Help for `--disable-mode <MODE>` on live and replay. |
-| `cli.disable_mode_values` | ft8, ft4, js8call, js8fast, js8turbo, js8slow, olivia, olivia16, rtty, cw, psk31 | Choices in help and invalid-value errors. |
+| `cli.disable_mode_help` | Skip a mode for this session. Repeat as needed. Use js8call for all speeds or olivia for all profiles | Help for `--disable-mode <MODE>` on live and replay. |
+| `cli.disable_mode_values` | ft8, ft4, js8call, js8fast, js8turbo, js8slow, olivia, olivia16, olivia8-250, olivia32, rtty, cw, psk31 | Choices in help and invalid-value errors. |
 | `cli.disable_mode_invalid` | `invalid value '{value}' for '--disable-mode <MODE>'` | Unknown mode. |
 | `cli.disable_mode_missing` | `a value is required for '--disable-mode <MODE>' but none was supplied` | Missing mode name. |
 | `cli.no_slices` | No enabled decoder slices remain | CLI error after `--disable-mode` removes all slices. |
@@ -1294,7 +1315,7 @@ Working English placeholders for the new advanced settings, decode headings, too
 | `cli.first_heard_values` | grid, dxcc, either | Choices shown in help and invalid-value errors. |
 | `cli.mode` | `--mode <MODE>` | Select one mode for IQ replay or live rtl_tcp. |
 | `cli.mode_help` | Decode one mode at --offset (default ft8). Use js8 or js8call for normal speed | Help for both commands. |
-| `cli.mode_values` | ft8, ft4, cw, rtty, psk31, olivia, olivia16, js8call, js8fast, js8turbo, js8slow | Choices shown by clap in help and invalid-value errors. |
+| `cli.mode_values` | ft8, ft4, cw, rtty, psk31, olivia, olivia16, olivia8-250, olivia32, js8call, js8fast, js8turbo, js8slow | Choices shown by clap in help and invalid-value errors. |
 | `cli.mode_invalid` | `invalid value '{value}' for '--mode <MODE>'` | Unknown mode. |
 | `cli.mode_missing` | `a value is required for '--mode <MODE>' but none was supplied` | Missing mode name. |
 | `cli.mode_config` | `the argument '--mode <MODE>' cannot be used with '--config <CONFIG>'` | YAML already defines the slices. |

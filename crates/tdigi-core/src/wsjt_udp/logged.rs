@@ -67,6 +67,8 @@ pub fn adif_mode(mode: Mode) -> (&'static str, Option<&'static str>) {
         Mode::Psk31 => ("PSK", Some("PSK31")),
         Mode::Olivia => ("OLIVIA", Some("OLIVIA 8/500")),
         Mode::Olivia16 => ("OLIVIA", Some("OLIVIA 16/500")),
+        Mode::Olivia8Narrow => ("OLIVIA", Some("OLIVIA 8/250")),
+        Mode::Olivia32 => ("OLIVIA", Some("OLIVIA 32/1000")),
         Mode::Js8 | Mode::Js8Fast | Mode::Js8Turbo | Mode::Js8Slow => ("MFSK", Some("JS8")),
     }
 }
@@ -387,6 +389,11 @@ mod tests {
         for (mode, tag) in [
             (Mode::Olivia, "<mode:6>OLIVIA <submode:12>OLIVIA 8/500 "),
             (Mode::Olivia16, "<mode:6>OLIVIA <submode:13>OLIVIA 16/500 "),
+            (
+                Mode::Olivia8Narrow,
+                "<mode:6>OLIVIA <submode:12>OLIVIA 8/250 ",
+            ),
+            (Mode::Olivia32, "<mode:6>OLIVIA <submode:14>OLIVIA 32/1000 "),
         ] {
             let contact = qso(mode);
             let logged = encode("TDIGI", &contact.message()).unwrap();

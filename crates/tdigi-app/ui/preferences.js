@@ -14,7 +14,7 @@ export const highlightLabels = {
 
 const preferenceControls = [
   "cluster-enabled", "cluster-node", "cluster-host", "cluster-backfill",
-  "my-call", "my-grid", "iaru-region", "station-antenna", "decode-depth", "audio-output", "ic705-enable", "ic705-output", "g90-method", "reporting-enabled",
+  "my-call", "my-grid", "iaru-region", "station-antenna", "decode-depth", "audio-output", "tx-limit", "ic705-enable", "ic705-output", "g90-method", "reporting-enabled",
   "qrz-upload", "wsjtx-enabled", "wsjtx-host", "wsjtx-port", "wsjtx-client-id", "wsjtx-ttl",
   ...Object.keys(highlightLabels).flatMap(name => ["rule-", "fg-", "bg-"].map(prefix => prefix + name)),
   ...modeChoices.map((_, index) => "mode-visible-" + index),
@@ -197,6 +197,7 @@ export class StationPreferences {
     el("audio-output").replaceChildren(...devices.map(device => new Option(device.label, device.id)));
     selectAudioOutput(audio.listen_output ?? "default", devices);
     const tx = this.draft.transmit;
+    set("tx-limit", tx?.watchdog_seconds ?? 20);
     const source = this.draft.source?.settings;
     const model = source?.native?.model;
     const g90 = model === "xiegu-g90";
@@ -278,7 +279,7 @@ export class StationPreferences {
     this.load(snapshot);
     for (const [id,val] of edited) {
       // Never carry a pending enable to a different receiver identity.
-      if (["ic705-enable", "ic705-output", "g90-method"].includes(id) &&
+      if (["ic705-enable", "ic705-output", "g90-method", "tx-limit"].includes(id) &&
           JSON.stringify(oldSource) !== JSON.stringify(this.draft.source?.settings)) continue;
       if (["reporting-enabled", "cluster-enabled"].includes(id) && val &&
           (oldStation.call !== this.draft.station.call || oldStation.grid !== this.draft.station.grid)) continue;
@@ -408,7 +409,7 @@ export class StationPreferences {
     this.receiving = receiving;
     el("panes-locked").hidden = !receiving;
     this.busy = busy;
-    for (const id of ["iaru-region","decode-depth","frequency-reset","audio-output","ic705-enable","ic705-output","g90-method"]) el(id).disabled = receiving || busy;
+    for (const id of ["iaru-region","decode-depth","frequency-reset","audio-output","tx-limit","ic705-enable","ic705-output","g90-method"]) el(id).disabled = receiving || busy;
     for (const [index] of modeChoices.entries()) el("mode-visible-" + index).disabled = receiving || busy;
     for (const node of el("frequency-rows").querySelectorAll("input,button")) node.disabled = receiving || busy;
     el("frequency-add").disabled = !this.nextFrequencyMode();
@@ -451,6 +452,9 @@ export class StationPreferences {
       ...hidden.filter(mode => !saved.includes(mode)),
     ];
     next.decode.columns = Object.fromEntries(Object.keys(columnChoices).map(name => [name, el("column-" + name).checked]));
+    const limit = Number(value("tx-limit"));
+    if (!Number.isInteger(limit) || limit < 15 || limit > 60) this.invalid("tx-limit", "Choose a watchdog between 15 and 60 seconds.");
+    if (next.transmit && limit !== (next.transmit.watchdog_seconds ?? 20)) next.transmit.watchdog_seconds = limit;
     const model = next.source?.settings?.native?.model;
     if (model === "ic705" || model === "xiegu-g90") {
       if (el("ic705-enable").checked) {

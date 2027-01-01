@@ -76,8 +76,10 @@ hardware-qualified.
 For the added modes, see the [JS8/continuous receiver guide](helpers/js8/README.md)
 and [mixed-mode RTL-TCP example](examples/m4-a2-rtl-tcp.yaml). JS8 requires a
 separately installed, pinned JS8Call 2.2 WAV decoder and receive text adapter.
-RTTY (US Baudot 45.45/170), BPSK31 and Olivia (8/500 or 16/500) are built in;
+RTTY (US Baudot 45.45/170), BPSK31 and Olivia (8/250, 8/500, 16/500 and 32/1000) are built in;
 each uses a tuned, independently configured 1500 Hz audio channel.
+See [Text TX](docs/TEXT-TX.md) for generating WAVs, running loopback and
+the limits on manual JS8, RTTY and Olivia transmission.
 
 Dependencies must be free and open source. The IC-7760's dedicated I/Q driver still requires licence review. SDRplay's closed API and Xiegu G90 I/Q input remain out of scope for v1.
 

@@ -3,7 +3,7 @@ use crate::Result;
 use rubato::{FftFixedInOut, Resampler};
 
 const INPUT_RATE: usize = 12_000;
-const MAX_INPUT_FRAMES: usize = 180_000;
+const MAX_INPUT_FRAMES: usize = 60 * INPUT_RATE;
 
 pub fn for_device(samples: &[f32], device_rate: u32) -> Result<Vec<f32>> {
     if samples.is_empty()
@@ -19,7 +19,8 @@ pub fn for_device(samples: &[f32], device_rate: u32) -> Result<Vec<f32>> {
         return Ok(samples.to_vec());
     }
     let output_rate = device_rate as usize;
-    let frames = (samples.len() * output_rate + INPUT_RATE / 2) / INPUT_RATE;
+    let frames = ((samples.len() as u64 * output_rate as u64 + INPUT_RATE as u64 / 2)
+        / INPUT_RATE as u64) as usize;
     let mut converter = FftFixedInOut::<f32>::new(INPUT_RATE, output_rate, INPUT_RATE / 50, 1)?;
     let delay = converter.output_delay();
     let mut input = converter.input_buffer_allocate(true);

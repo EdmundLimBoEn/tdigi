@@ -22,6 +22,7 @@ use tdigi_core::{
     transmit::{
         Parity, StandardMessage, WaveEncoder,
         controller::{Controller, UnconfirmedOutput},
+        digital,
         rigctld::RigctldPtt,
         safety::State,
         schedule_slot, text,
@@ -77,10 +78,41 @@ fn stop_warning(output: UnconfirmedOutput) -> &'static str {
     }
 }
 
+pub(crate) fn supports_digital(mode: Mode, settings: &Settings) -> bool {
+    let output = settings.transmit.output_device.trim();
+    !output.is_empty()
+        && !output.eq_ignore_ascii_case("default")
+        && matches!(
+            settings.transmit.ptt,
+            Some(TransmitPtt::Ic705 | TransmitPtt::XieguG90 { rts: false })
+        )
+        && (mode.js8_speed().is_some()
+            || matches!(
+                mode,
+                Mode::Rtty | Mode::Olivia | Mode::Olivia16 | Mode::Olivia8Narrow | Mode::Olivia32
+            ))
+}
+
+pub enum Input<'a> {
+    Standard(&'a str),
+    Digital(digital::Request),
+}
+
+impl<'a> From<&'a str> for Input<'a> {
+    fn from(value: &'a str) -> Self {
+        Self::Standard(value)
+    }
+}
+
+enum Message {
+    Standard(StandardMessage),
+    Digital(digital::Request),
+}
+
 struct Request {
     settings: Settings,
     target: TransmitTarget,
-    message: StandardMessage,
+    message: Message,
     executable: PathBuf,
     ptt: PttTarget,
     receiver_cancel: Cancel,
@@ -224,7 +256,7 @@ impl TxSession {
         if !licensed
             || !settings.transmit.enabled
             || settings.station.call.trim().is_empty()
-            || !context.target.mode.is_jt9()
+            || !(context.target.mode.is_jt9() || supports_digital(context.target.mode, settings))
             || !self.hotkey_ready.load(Ordering::Acquire)
         {
             return Err(tdigi_core::transmit::text::ARM_REQUIRED.into());
@@ -259,7 +291,7 @@ impl TxSession {
         Ok(())
     }
 
-    fn validate_request(&self, context: TransmitContext, text: &str) -> Result<Request> {
+    fn validate_request(&self, context: TransmitContext, input: Input<'_>) -> Result<Request> {
         let TransmitContext {
             mut settings,
             target,
@@ -317,11 +349,20 @@ impl TxSession {
             }
             _ => return Err(tdigi_core::transmit::text::PTT_UNAVAILABLE.into()),
         };
-        if !matches!(target.mode, Mode::Ft8 | Mode::Ft4) {
-            return Err(tdigi_core::transmit::text::UNSUPPORTED_MODE.into());
-        }
-        let message = StandardMessage::parse(text)
-            .map_err(|_| tdigi_core::transmit::text::INVALID_MESSAGE)?;
+        let message = match input {
+            Input::Standard(text) if target.mode.is_jt9() => {
+                Message::Standard(StandardMessage::parse(text).map_err(|_| text::INVALID_MESSAGE)?)
+            }
+            Input::Digital(request)
+                if supports_digital(target.mode, &settings)
+                    && request.profile.mode() == target.mode
+                    && u64::try_from(request.dial_hz) == Ok(target.dial_hz) =>
+            {
+                request.validate(&settings)?;
+                Message::Digital(request)
+            }
+            _ => return Err(text::UNSUPPORTED_MODE.into()),
+        };
         Ok(Request {
             settings,
             target,
@@ -332,13 +373,13 @@ impl TxSession {
         })
     }
 
-    fn prepare(
+    fn prepare<'a>(
         &self,
         context: Result<TransmitContext>,
-        text: &str,
+        input: impl Into<Input<'a>>,
         expected_epoch: u64,
     ) -> Result<(u64, Cancel, Request)> {
-        let request = context.and_then(|context| self.validate_request(context, text));
+        let request = context.and_then(|context| self.validate_request(context, input.into()));
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         if expected_epoch == u64::MAX || self.stop_epoch() != expected_epoch {
             return Err(tdigi_core::transmit::text::STOPPED.into());
@@ -352,7 +393,9 @@ impl TxSession {
         let request = request?;
         let armed =
             arm.is_some_and(|arm| arm.current(expected_epoch) && arm.target == request.target);
-        if request.message.sender() != request.settings.station.call {
+        if let Message::Standard(standard) = &request.message
+            && standard.sender() != request.settings.station.call
+        {
             // Send consumed the arm, so the next status poll must explain why.
             if armed {
                 inner.state = text::SENDER_MISMATCH;
@@ -362,12 +405,17 @@ impl TxSession {
         if !armed {
             return Err(tdigi_core::transmit::text::ARM_REQUIRED.into());
         }
+        let cancel = request.receiver_cancel.child();
+        let id = Self::start_job(&mut inner, &cancel)?;
+        Ok((id, cancel, request))
+    }
+
+    fn start_job(inner: &mut Inner, cancel: &Cancel) -> Result<u64> {
         inner.next_id = inner
             .next_id
             .checked_add(1)
             .ok_or(tdigi_core::transmit::text::BUSY)?;
         let id = inner.next_id;
-        let cancel = request.receiver_cancel.child();
         inner.job = Some(Job {
             id,
             cancel: cancel.clone(),
@@ -378,16 +426,74 @@ impl TxSession {
             releases: Arc::new(()),
         });
         inner.state = tdigi_core::transmit::text::PREPARING;
-        Ok((id, cancel, request))
+        Ok(id)
+    }
+
+    pub(crate) fn simulate(
+        &self,
+        settings: Settings,
+        request: digital::Request,
+        licensed: bool,
+        observed: &str,
+    ) -> Result<String> {
+        let cancel = Cancel::new();
+        let id = {
+            let (_config, epoch) = self.request_guard(observed)?;
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if !licensed || !self.hotkey_ready.load(Ordering::Acquire) {
+                return Err(text::ARM_REQUIRED.into());
+            }
+            if inner.job.is_some() || inner.arm.as_ref().is_some_and(|arm| arm.current(epoch)) {
+                return Err(text::BUSY.into());
+            }
+            self.stop_epoch
+                .compare_exchange(epoch, epoch + 1, Ordering::AcqRel, Ordering::Acquire)
+                .map_err(|_| text::STOPPED)?;
+            Self::start_job(&mut inner, &cancel)?
+        };
+        let _guard = JobGuard {
+            session: self.clone(),
+            id,
+        };
+        let wave = request.simulate(&settings, licensed, &cancel, |controller| {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let job = inner
+                .job
+                .as_mut()
+                .filter(|job| job.id == id && !job.cancel.is_cancelled())
+                .ok_or(text::STOPPED)?;
+            job.controller = Some(controller);
+            inner.state = text::SCHEDULED;
+            Ok(())
+        });
+        self.set_state(
+            id,
+            if wave.is_ok() {
+                text::COMPLETE
+            } else {
+                text::FAILED
+            },
+        );
+        self.finish(id);
+        Ok(wave?.decoded)
     }
 
     pub fn queue(
         &self,
         context: Result<TransmitContext>,
-        text: &str,
+        message: &str,
         expected_epoch: u64,
     ) -> Result<()> {
-        let (id, cancel, request) = self.prepare(context, text, expected_epoch)?;
+        self.queue_input(context, Input::Standard(message), expected_epoch)
+    }
+
+    pub(crate) fn queue_input<'a>(
+        &self,
+        context: Result<TransmitContext>,
+        input: impl Into<Input<'a>>,
+        expected_epoch: u64,
+    ) -> Result<()> {
+        let (id, cancel, request) = self.prepare(context, input, expected_epoch)?;
         let session = self.clone();
         let spawn = thread::Builder::new()
             .name("tx-session".into())
@@ -415,6 +521,23 @@ impl TxSession {
     }
 
     fn run(&self, id: u64, cancel: Cancel, request: Request) -> Result<()> {
+        self.run_with_audio(
+            id,
+            cancel,
+            request,
+            |device, samples, _cancel| CpalTxSink::open(device, samples),
+            CpalTxSink::transmit,
+        )
+    }
+
+    fn run_with_audio<S>(
+        &self,
+        id: u64,
+        cancel: Cancel,
+        request: Request,
+        open_audio: impl Fn(String, Vec<f32>, Cancel) -> Result<S>,
+        transmit: impl Fn(&mut S, &Controller, &[f32], Instant) -> Result<()>,
+    ) -> Result<()> {
         let Request {
             settings,
             target,
@@ -424,25 +547,42 @@ impl TxSession {
             receiver_cancel,
         } = request;
         let mode = target.mode;
-        let encoder = WaveEncoder::new(&executable)?;
-        let samples = encoder.encode(
-            mode,
-            &message,
-            f32::from(settings.transmit.offset_hz),
-            settings.transmit.level,
-            &cancel,
-        )?;
+        let (samples, wave, watchdog) = match message {
+            Message::Standard(message) => {
+                let samples = WaveEncoder::new(&executable)?.encode(
+                    mode,
+                    &message,
+                    settings.transmit.offset_hz.into(),
+                    settings.transmit.level,
+                    &cancel,
+                )?;
+                (
+                    samples,
+                    None,
+                    Duration::from_secs(settings.transmit.watchdog_seconds.into()),
+                )
+            }
+            Message::Digital(request) => {
+                let wave = request.generate(&settings, &cancel)?;
+                let watchdog = wave.watchdog();
+                (wave.first_frame().to_vec(), Some(wave), watchdog)
+            }
+        };
         if cancel.is_cancelled() {
             return Err(tdigi_core::transmit::text::STOPPED.into());
         }
-        enum Output {
-            SoundCard(CpalTxSink),
+        enum Output<S> {
+            SoundCard(S),
             Iq(tdigi_core::radio::registry::openhpsdr::Waveform),
             Tci(Arc<tdigi_core::radio::tci::Transmitter>),
             Dax(Box<dyn tdigi_core::radio::interfaces::TxAudioSink>),
         }
-        let sound_card = || -> Result<Output> {
-            let sink = CpalTxSink::open(settings.transmit.output_device.clone(), samples.clone())?;
+        let sound_card = || -> Result<Output<S>> {
+            let sink = open_audio(
+                settings.transmit.output_device.clone(),
+                samples.clone(),
+                cancel.clone(),
+            )?;
             if cancel.is_cancelled() {
                 return Err(tdigi_core::transmit::text::STOPPED.into());
             }
@@ -451,7 +591,7 @@ impl TxSession {
             }
             Ok(Output::SoundCard(sink))
         };
-        let (mut output, ptt): (Output, Arc<dyn PttControl>) = match ptt {
+        let (mut output, ptt): (Output<S>, Arc<dyn PttControl>) = match ptt {
             PttTarget::Tci(options, dial) => {
                 let radio = tdigi_core::radio::tci::Transmitter::new(options, dial)?;
                 (Output::Tci(radio.clone()), radio)
@@ -506,13 +646,8 @@ impl TxSession {
             job.ptt = Some(ptt.clone());
             job.ptt_unconfirmed = true;
         }
-        let controller = Arc::new(
-            Controller::new(
-                ptt,
-                Duration::from_secs(u64::from(settings.transmit.watchdog_seconds)),
-            )?
-            .with_parent_cancel(cancel),
-        );
+        let controller =
+            Arc::new(Controller::new(ptt, watchdog)?.with_parent_cancel(cancel.clone()));
         controller.enable(&settings)?;
         {
             let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
@@ -531,6 +666,28 @@ impl TxSession {
             job.controller = Some(controller.clone());
             inner.state = tdigi_core::transmit::text::SCHEDULED;
         }
+        if let Some(wave) = wave {
+            let Output::SoundCard(first) = output else {
+                return Err(text::UNSUPPORTED_MODE.into());
+            };
+            let mut first = Some(first);
+            wave.send_frames(true, |samples, start| {
+                if receiver_cancel.is_cancelled() || !self.hotkey_ready.load(Ordering::Acquire) {
+                    return Err(text::STOPPED.into());
+                }
+                let mut sink = match first.take() {
+                    Some(sink) => sink,
+                    None => open_audio(
+                        settings.transmit.output_device.clone(),
+                        samples.to_vec(),
+                        cancel.clone(),
+                    )?,
+                };
+                transmit(&mut sink, &controller, samples, start)
+            })?;
+            self.set_state(id, text::COMPLETE);
+            return Ok(());
+        }
         let parity = match settings.transmit.parity {
             TransmitParity::Even => Parity::Even,
             TransmitParity::Odd => Parity::Odd,
@@ -545,7 +702,7 @@ impl TxSession {
                 controller.transmit(audio.as_mut(), &samples, schedule.audio_start)?
             }
             Output::SoundCard(mut sink) => {
-                sink.transmit(&controller, &samples, schedule.audio_start)?
+                transmit(&mut sink, &controller, &samples, schedule.audio_start)?
             }
             Output::Iq(ref mut sink) => {
                 controller.transmit(sink, &samples, schedule.audio_start)?
@@ -1725,5 +1882,165 @@ mod tests {
         assert!(send.join().unwrap().is_err());
         assert_eq!(session.status().state, text::STOPPED);
         drop(finish);
+    }
+}
+
+#[cfg(test)]
+mod digital_tests {
+    use super::*;
+    use tdigi_core::{radio::loopback::LoopbackTx, transmit::digital::Profile};
+    const DIAL: u64 = 14_078_000;
+    struct Provider(LoopbackTx);
+    impl PttProvider for Provider {
+        fn acquire(&self) -> Result<Arc<dyn PttControl>> {
+            panic!("unbound PTT")
+        }
+        fn acquire_for_dial(&self, dial: u64) -> Result<Arc<dyn PttControl>> {
+            assert_eq!(dial, DIAL);
+            Ok(Arc::new(self.0.ptt()))
+        }
+    }
+    fn context(radio: &LoopbackTx, mode: Mode) -> TransmitContext {
+        let mut settings = Settings::default();
+        settings.station.call = "K1ABC".into();
+        settings.transmit.enabled = true;
+        settings.transmit.output_device = "fake usb".into();
+        settings.transmit.ptt = Some(TransmitPtt::Ic705);
+        settings.transmit.watchdog_seconds = 60;
+        TransmitContext {
+            settings,
+            target: TransmitTarget {
+                mode,
+                dial_hz: DIAL,
+                config_revision: 7,
+                session_id: 42,
+                rf_epoch: 1,
+            },
+            tci: None,
+            provider: Some(Arc::new(Provider(radio.clone()))),
+            receiver_cancel: Cancel::new(),
+            encoder: PathBuf::new(),
+        }
+    }
+    fn message(profile: Profile) -> digital::Request {
+        digital::Request {
+            profile,
+            message: "K2ABC MSG RECEIVE ONLY TEST".into(),
+            dial_hz: DIAL as i64,
+            max_seconds: 45,
+            reply_to_utc: None,
+        }
+    }
+
+    #[test]
+    fn digital_requires_exact_dial_profile_live_consent_and_cat() {
+        let radio = LoopbackTx::default();
+        let session = TxSession::default();
+        session.set_hotkey_ready(true);
+        for profile in [
+            Profile::Js8,
+            Profile::Js8Fast,
+            Profile::Js8Slow,
+            Profile::Js8Turbo,
+            Profile::Rtty,
+            Profile::Olivia8,
+            Profile::Olivia8Narrow,
+            Profile::Olivia16,
+            Profile::Olivia32,
+        ] {
+            let mode = profile.mode();
+            let mut ctx = context(&radio, mode);
+            assert!(session.arm(&ctx, false, session.stop_epoch()).is_err());
+            ctx.settings.transmit.output_device = "default".into();
+            assert!(session.arm(&ctx, true, session.stop_epoch()).is_err());
+            ctx.settings.transmit.output_device = "fake usb".into();
+            ctx.settings.transmit.ptt = Some(TransmitPtt::XieguG90 { rts: true });
+            assert!(session.arm(&ctx, true, session.stop_epoch()).is_err());
+            ctx.settings.transmit.ptt = Some(TransmitPtt::XieguG90 { rts: false });
+            session.arm(&ctx, true, session.stop_epoch()).unwrap();
+            let mut changed = message(profile);
+            changed.dial_hz += 1;
+            assert!(
+                session
+                    .prepare(Ok(ctx), Input::Digital(changed), session.stop_epoch())
+                    .is_err()
+            );
+            assert!(!session.status().armed);
+            let ctx = context(&radio, mode);
+            session.arm(&ctx, true, session.stop_epoch()).unwrap();
+            let other = if profile == Profile::Olivia8 {
+                Profile::Olivia8Narrow
+            } else {
+                Profile::Olivia8
+            };
+            assert!(
+                session
+                    .prepare(
+                        Ok(ctx),
+                        Input::Digital(message(other)),
+                        session.stop_epoch()
+                    )
+                    .is_err()
+            );
+            assert!(!session.status().armed);
+            let ctx = context(&radio, mode);
+            session.arm(&ctx, true, session.stop_epoch()).unwrap();
+            let (id, _, _) = session
+                .prepare(
+                    Ok(ctx),
+                    Input::Digital(message(profile)),
+                    session.stop_epoch(),
+                )
+                .unwrap();
+            assert!(!session.status().armed);
+            session.finish(id);
+        }
+        assert!(!radio.is_keyed());
+        assert!(radio.captured_audio().unwrap().is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires JS8Call, exercises two consecutive real-time JS8 Turbo slots with fake audio and PTT"]
+    fn directed_js8_uses_native_dispatch_with_only_test_doubles() {
+        let radio = LoopbackTx::default();
+        let session = TxSession::default();
+        session.set_hotkey_ready(true);
+        let ctx = context(&radio, Mode::Js8Turbo);
+        session.arm(&ctx, true, session.stop_epoch()).unwrap();
+        let (id, cancel, request) = session
+            .prepare(
+                Ok(ctx),
+                Input::Digital(message(Profile::Js8Turbo)),
+                session.stop_epoch(),
+            )
+            .unwrap();
+        let starts = Mutex::new(Vec::new());
+        session
+            .run_with_audio(
+                id,
+                cancel,
+                request,
+                |device, samples, cancel| {
+                    assert!(!cancel.is_cancelled());
+                    assert_eq!(device, "fake usb");
+                    assert_eq!(samples.len(), 79 * 600);
+                    assert!(!radio.is_keyed());
+                    radio.audio_sink(12000)
+                },
+                |sink, controller, samples, start| {
+                    starts.lock().unwrap().push(start);
+                    controller.transmit(sink, samples, start)?;
+                    assert!(!radio.is_keyed());
+                    Ok(())
+                },
+            )
+            .unwrap();
+        session.finish(id);
+        assert_eq!(session.status().state, text::COMPLETE);
+        let starts = starts.into_inner().unwrap();
+        assert_eq!(starts.len(), 2);
+        assert_eq!(starts[1] - starts[0], Duration::from_secs(6));
+        assert_eq!(radio.captured_audio().unwrap().len(), 2 * 79 * 600);
+        assert!(!radio.is_keyed());
     }
 }

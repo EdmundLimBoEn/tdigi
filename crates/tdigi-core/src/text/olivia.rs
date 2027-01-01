@@ -1,11 +1,11 @@
-//! RX-only FFI adapter. The upstream decoder is persistent per tuned slice.
+//! Olivia FFI adapter. The upstream decoder is persistent per tuned slice.
 use crate::Result;
 use std::{ffi::c_void, ptr::NonNull};
 
 const BLOCK: usize = 497;
 
 unsafe extern "C" {
-    fn tdigi_olivia_new(tones: u32) -> *mut c_void;
+    fn tdigi_olivia_new(tones: u32, width: u32) -> *mut c_void;
     fn tdigi_olivia_free(rx: *mut c_void);
     fn tdigi_olivia_push(
         rx: *mut c_void,
@@ -27,8 +27,12 @@ unsafe impl Send for Olivia {}
 
 impl Olivia {
     pub fn new(tones: u32) -> Result<Self> {
+        Self::profile(tones, 500)
+    }
+
+    pub(super) fn profile(tones: u32, width: u32) -> Result<Self> {
         // SAFETY: the C ABI returns a unique owned handle or null on failure.
-        let rx = NonNull::new(unsafe { tdigi_olivia_new(tones) })
+        let rx = NonNull::new(unsafe { tdigi_olivia_new(tones, width) })
             .ok_or("Olivia receiver initialization failed")?;
         Ok(Self {
             rx,

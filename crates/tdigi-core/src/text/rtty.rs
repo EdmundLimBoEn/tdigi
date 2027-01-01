@@ -1,8 +1,8 @@
 //! Tuned US Baudot 45.45 bit/s receiver, 170 Hz shift (USB mark high).
 const BIT: usize = 264;
 const HOP: usize = 22;
-const LTRS: &[u8; 32] = b"\0E\nA SIU\rDRJNFCKTZLWHYPQOBG\0MXV\0";
-const FIGS: &[u8; 32] = b"\x003\n- \x0787\r$4',!:(5\x22)2#6019?&\x00./;\x00";
+pub(crate) const LTRS: &[u8; 32] = b"\0E\nA SIU\rDRJNFCKTZLWHYPQOBG\0MXV\0";
+pub(crate) const FIGS: &[u8; 32] = b"\x003\n- \x0787\r$4',!:(5\x22)2#6019?&\x00./;\x00";
 
 fn kernels(hz: f64) -> [(f64, f64); BIT] {
     std::array::from_fn(|j| (std::f64::consts::TAU * hz * j as f64 / 12000.0).sin_cos())

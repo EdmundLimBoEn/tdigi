@@ -109,6 +109,10 @@ test("DE-19 playback is only a suggestion and G90 PTT requires an explicit enabl
   assert.deepEqual(form.candidate().transmit.ptt, {kind:"xiegu-g90",rts:false});
   el("g90-method").value = "rts";
   assert.deepEqual(form.candidate().transmit, {enabled:true,ptt:{kind:"xiegu-g90",rts:true},output_device:"out"});
+  el("tx-limit").value = "45";
+  assert.equal(form.candidate().transmit.watchdog_seconds, 45);
+  el("tx-limit").value = "61";
+  assert.throws(() => form.candidate(), /between 15 and 60/);
   snapshot.settings.source.settings.native.port = "COM8";
   form.rebase(snapshot);
   assert.equal(el("ic705-output").value, "");

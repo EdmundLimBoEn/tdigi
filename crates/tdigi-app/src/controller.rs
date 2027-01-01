@@ -1118,7 +1118,7 @@ impl Controller {
         {
             return Err(unavailable());
         }
-        if !mode.is_jt9() {
+        if !mode.is_jt9() && !crate::transmit_session::supports_digital(mode, &inner.settings) {
             return Err(CommandError::new("Transmit", text::UNSUPPORTED_MODE, None));
         }
         // Multi-Kiwi flattens several independent receivers into one slice list.
@@ -1337,6 +1337,14 @@ impl Controller {
             inner.settings.station.grid.clone(),
             inner.state.config_revision,
         )
+    }
+
+    pub fn digital_settings(&self, revision: u64) -> Result<Settings, &'static str> {
+        let inner = self.0.lock().unwrap();
+        if inner.closing || inner.writing_settings || inner.state.config_revision != revision {
+            return Err(tdigi_core::transmit::text::STOPPED);
+        }
+        Ok(inner.settings.clone())
     }
 
     pub fn settings_view(&self) -> SettingsView {

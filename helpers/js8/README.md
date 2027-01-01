@@ -1,4 +1,4 @@
-# JS8 receive backend (optional system dependency)
+# JS8Call adapters (optional system dependency)
 
 TDIGI's JS8 backend accepts the headless WAV decoder from JS8Call
 **2.2.0-ga**, commit `99018054a3b273f7086f4e086f5b848c645c23c8`,
@@ -40,8 +40,10 @@ https://github.com/js8call/js8call/tree/99018054a3b273f7086f4e086f5b848c645c23c8
 and the matching Ubuntu source package for its patched executable. The
 adapter's source and build script are in this repo; any future bundle must
 publish the actual matching dependency source, patches and manifests next
-to the binaries. This is a system-installed receive backend, not a bundled
-copy of JS8Call. No JS8Call GUI, rig, shared-memory or transmit API is used.
+to the binaries. The optional encoder links upstream Varicode, genjs8, CRC12 and encode174
+in a separate program. It accepts a callsign and message and returns tone
+indices without opening audio, a GUI, shared memory or a rig. See the
+[transmit guide](../../docs/TEXT-TX.md) for the build and qualification steps.
 
 Written by gpt-6.2-sol in Codex on behalf of Edmund.
 
@@ -60,9 +62,9 @@ notices. The tuned receiver reacquires after carrier loss and tracks small
 clock-rate changes and gradual carrier drift. A short initial fragment may be lost while acquiring a
 midstream signal; the remaining full Varicode characters are emitted.
 
-Olivia 8/500 (`mode: OLIVIA`) and 16/500 (`mode: OLIVIA16`) use the
-in-tree receive-only fldigi MFSK receiver adapter at 1500 Hz audio center.
-Both profiles require upstream synchronization S/N, in-band tone concentration
+Olivia 8/250 (`OLIVIA8_250`), 8/500 (`OLIVIA`), 16/500 (`OLIVIA16`) and
+32/1000 (`OLIVIA32`) use the in-tree fldigi MFSK adapter at a 1500 Hz audio center.
+All profiles require upstream synchronization S/N, in-band tone concentration
 and band energy before emitting text. The guard may reject weak signals or
 a delayed FEC tail and does not guarantee rejection of arbitrary noise. No
 unqualified profile autodetection is claimed. See the vendor README
