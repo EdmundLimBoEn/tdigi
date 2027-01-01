@@ -87,6 +87,8 @@ pub struct Record {
     rf_context: Option<RfContext>,
     slot_utc: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    period: Option<tdigi_core::transmit::Parity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     mark_start_utc: Option<String>,
     slice: String,
     mode: String,
@@ -132,6 +134,7 @@ impl Record {
             sequence,
             ordinal,
             rf_context: None,
+            period: tdigi_core::transmit::Parity::observed(decode.mode, decode.slot_utc),
             slot_utc: decode.slot_utc.format(&Rfc3339).unwrap_or_default(),
             mark_start_utc: None,
             df_hz,
@@ -168,6 +171,7 @@ impl Record {
             sequence,
             ordinal,
             rf_context: None,
+            period: None,
             slot_utc: record.event.utc.format(&Rfc3339).unwrap_or_default(),
             mark_start_utc: None,
             slice: record.slice,
@@ -201,6 +205,7 @@ impl Record {
             sequence,
             ordinal,
             rf_context: None,
+            period: None,
             slot_utc: record.event.utc.format(&Rfc3339).unwrap_or_default(),
             mark_start_utc: record.event.mark_start_utc.format(&Rfc3339).ok(),
             slice: record.slice,
@@ -1029,6 +1034,8 @@ pub struct TransmitTarget {
 
 #[cfg(feature = "audio-output")]
 pub struct TransmitContext {
+    pub periods: tdigi_core::transmit::periods::TxPeriods,
+    pub cq_period: Option<tdigi_core::transmit::Parity>,
     pub settings: Settings,
     pub target: TransmitTarget,
     pub tci: Option<tdigi_core::radio::tci::Settings>,
@@ -1173,7 +1180,32 @@ impl Controller {
         ) {
             return Err(CommandError::new("Transmit", text::BAND_UNAVAILABLE, None));
         }
+        let mut periods = tdigi_core::transmit::periods::TxPeriods::default();
+        for row in &state.records {
+            if row.session_id == session_id
+                && row.dial_hz == dial
+                && row.mode == mode_name
+                && row.provenance == "live"
+                && row.off_air != Some(true)
+                && row.low_confidence == Some(false)
+                && row.rf_context.as_ref().is_some_and(|rf| {
+                    rf.session_id == session_id
+                        && rf.receiver_id == receiver
+                        && rf.rf_epoch == rf_epoch
+                        && rf.slice_id == row.slice
+                })
+                && let Ok(utc) = time::OffsetDateTime::parse(&row.slot_utc, &Rfc3339)
+            {
+                periods.observe(
+                    mode,
+                    utc,
+                    row.parsed_message.as_ref().map(|p| p.sender.as_str()),
+                );
+            }
+        }
         Ok(TransmitContext {
+            periods,
+            cq_period: None,
             settings: inner.settings.clone(),
             target: TransmitTarget {
                 mode,
@@ -3568,6 +3600,64 @@ mod tests {
             controller.0.lock().unwrap().radio_scope = Some(Default::default());
             assert!(controller.transmit_context(7, 41, Mode::Ft8).is_err());
             assert!(controller.tune_radio_scope(40, 1, 14_090_000).is_err());
+        });
+    }
+
+    #[cfg(feature = "audio-output")]
+    #[test]
+    fn reply_periods_ignore_other_receivers_epochs_dials_and_replay() {
+        use tdigi_core::{
+            decoder::{Mode, Provenance},
+            transmit::{Parity, StandardMessage},
+        };
+        let controller = transmit_receiver("ic7760");
+        let reply = StandardMessage::parse("W1AW K0EDL OJ11").unwrap();
+        during_capture(&controller, || {
+            let select = || {
+                let ctx = controller.transmit_context(7, 41, Mode::Ft8).unwrap();
+                ctx.periods
+                    .select(&reply, None, ctx.settings.transmit.parity)
+            };
+            assert!(select().is_err());
+            for (seconds, receiver, epoch, dial, provenance, expected) in [
+                (0, "default", 0, 14_074_000, Provenance::Live, Parity::Odd),
+                (15, "kiwi2", 0, 14_074_000, Provenance::Live, Parity::Odd),
+                (15, "default", 1, 14_074_000, Provenance::Live, Parity::Odd),
+                (15, "default", 0, 7_074_000, Provenance::Live, Parity::Odd),
+                (
+                    15,
+                    "default",
+                    0,
+                    14_074_000,
+                    Provenance::Replay,
+                    Parity::Odd,
+                ),
+                (15, "default", 0, 14_074_000, Provenance::Live, Parity::Even),
+            ] {
+                let mut decode = tdigi_core::decoder::parse_jt9(
+                    &format!("0000{seconds:02} -12 -0.2 1200 ~  CQ W1AW\n<DecodeFinished> 0 1 0"),
+                    time::OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(seconds),
+                    "ft8",
+                    dial,
+                )
+                .unwrap()
+                .remove(0);
+                decode.provenance = provenance;
+                let parsed = ParsedMessage::from_decode(&decode);
+                let rf = RfContext {
+                    receiver_id: receiver.into(),
+                    session_id: 41,
+                    rf_epoch: epoch,
+                    slice_id: "ft8".into(),
+                };
+                controller.0.lock().unwrap().state.record_received_at(
+                    ReceiveRecord::Digital(decode),
+                    Some(rf),
+                    parsed,
+                    "FN31",
+                );
+                assert_eq!(select().unwrap(), expected);
+            }
         });
     }
 

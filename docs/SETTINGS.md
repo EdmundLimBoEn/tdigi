@@ -193,6 +193,54 @@ bundle this adapter. The Debian and Arch packages use system WSJT-X for
 reception and omit the adapter. Arm does not check encoder support.
 TDIGI prepares the waveform before starting audio or requesting PTT.
 
+### FT8 and FT4 periods
+
+Select the FT8 or FT4 tab to compare EVEN and ODD activity. FT8 periods
+start every 15 seconds. FT4 periods start every 7.5 seconds. The first
+period of each UTC minute is even. Each list shows the newest messages
+first. Use **All columns** to see the other enabled fields.
+
+The count follows the message filter. Each DXCC prefix counts as new
+once, in the period where it first appears in the displayed receive
+history. This measures first appearances in the current view, independent
+of your logbook. A dash means the information is unavailable. TDIGI has
+no rarity list. The median uses only known distances. A tilde indicates
+that at least one estimate used a country centre.
+
+For a directed message such as `K1ABC K0EDL OJ11`, TDIGI looks for the
+latest reliable live decode **from K1ABC** on the current mode and dial.
+It transmits in the opposite period, even when preparation takes more
+than one slot. If there is no match, wait for another decode and arm
+again. With TCI or OpenHPSDR, select a live signal and choose **Prepare
+reply** to fill the message field. With native IC-705 or G90 control,
+select the signal before opening **Send message**. Check the text before
+sending. Preparing a reply never arms or sends it.
+
+When you type your own CQ, including a directed CQ such as `CQ DX K0EDL
+OJ11`, **CQ period** defaults to the period with fewer reliable decodes.
+The profile's `transmit.parity` breaks ties, including an empty history.
+Choose **Even** or **Odd** to override it. To listen for a station heard
+in even periods, call CQ in odd periods.
+
+For the CLI, save the current receiver's `tdigi m1 live --jsonl` output to
+a fresh file for each session. Include your usual receiver options.
+Inspect the last 500 records without transmitting using
+
+```sh
+tdigi m1 periods --mode ft4 --dial-hz 14080000 --grid OJ11 --input session.jsonl
+```
+
+The report also accepts replay JSONL. It uses the bundled country data
+and reports unknown values as `null`. Omit `--dial-hz` to include all
+dials for the selected mode. Omit `--grid` if distances are unknown.
+
+For `tci-send` and `openhpsdr-tx`, supply `--observations session.jsonl`
+for directed messages or to choose the quieter CQ period. Use only a
+current file from one receiver. The CLI checks mode, dial, live
+provenance, confidence and the last recorded RF epoch. The file does
+not identify the physical receiver. For your own CQ only, pass
+`--cq-period even` or `--cq-period odd` to override the choice.
+
 ## Scope gaps
 
 - The WAV decoder controls FT8 AP internally. The bundled adapter sets it

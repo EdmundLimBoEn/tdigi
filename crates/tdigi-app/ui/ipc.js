@@ -3,6 +3,7 @@ import { History } from "./history.js";
 import { KiwiSlices } from "./kiwi-slices.js";
 import { LOCATION_CONFLICT } from "./qrz.js";
 import { active, modeKey, awardQuery, bandFor, canSelectBand, sessionPlan, displayPlan, groupedFreq } from "./modes.js";
+import { cqControl, manualTxMode } from "./periods.js";
 import { Feed } from "./feed.js";
 import { createAwardRefresh, desktopColors } from "./highlights.js";
 import { Scope } from "./spectrum.js";
@@ -40,31 +41,56 @@ const kiwiSlices = new KiwiSlices(el("kiwi-slices"));
 const listener = new ListenControls(scope, invoke, () => state, render);
 const spots = new Spots(history, listener, invoke);
 const tx = new TransmitControls(invoke, el("tx-state"), el("tx-watchdog"), [el("tx-stop"), el("tx-stop-dialog")]);
+const txMode = () => manualTxMode(state, history.selected ? scope.selection?.mode : history.mode?.toUpperCase());
 el("tx-arm").onclick = async () => {
   if (!state || scope.radioScope) return;
-  const mode = state.sessionRequested?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode)
-    && (state.sessionRequested.source !== "openhpsdr" || slice.offsetHz === 0))?.mode;
+  const mode = txMode();
   if (mode) await tx.arm(state.configRevision, state.sessionId, mode, () => window.confirm(TX_TEXT.licenceConfirmation));
 };
 
+const cqPeriod = {};
 for (const id of ["ic705-text", "openhpsdr-message", "tci-message"]) {
+  cqPeriod[id] = cqControl(el(id));
   el(id).addEventListener("change", event => {
     void invoke("remember_calls", {message: event.target.value});
   });
 }
 
+function replyDraft(record) {
+  const sender = record?.parsedMessage?.sender;
+  const myCall = el("station").textContent;
+  if (!myCall || !sender || sender === myCall || record.provenance !== "live" || record.lowConfidence
+      || record.sessionId !== state.sessionId || state.phase !== "running" || record.mode !== txMode()
+      || record.dialHz !== state.effective?.dialHz) return "";
+  const grid = drawer.preferences.snapshot?.settings.station.grid?.slice(0, 4);
+  return [sender, myCall, grid].filter(Boolean).join(" ");
+}
+
+history.prepareReply = record => {
+  const id = state?.effective?.tciTransmit ? "tci-message"
+    : state?.sessionRequested?.source === "openhpsdr" ? "openhpsdr-message" : null;
+  if (!id || !replyDraft(record)) return;
+  return () => {
+    const input = el(id);
+    input.value = replyDraft(record);
+    input.dispatchEvent(new Event("input"));
+    input.focus();
+  };
+};
+
 const messageDialog = el("ic705-message");
 el("ic705-cancel").onclick = () => messageDialog.close("cancel");
 el("tx-send").onclick = () => {
-  const mode = state?.sessionRequested?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode))?.mode;
+  const mode = txMode();
   if (!["ic705","xiegu-g90"].includes(state?.effective?.readback) || !mode || !tx.armed) return;
   const request = {expectedRevision:state.configRevision, expectedSessionId:state.sessionId,
     expectedEpoch:tx.requestEpoch, expectedDialHz:state.effective.dialHz, mode};
   el("ic705-prompt").textContent = mode + " standard message · " + mhz(state.effective.dialHz);
-  el("ic705-text").value = "";
+  el("ic705-text").value = history.selected ? replyDraft(scope.selection) : "";
+  cqPeriod["ic705-text"]();
   messageDialog.returnValue = "";
   messageDialog.onclose = () => {
-    if (messageDialog.returnValue === "send") void tx.sendRequest(request, el("ic705-text").value.trim());
+    if (messageDialog.returnValue === "send") void tx.sendRequest({...request, cqPeriod: cqPeriod["ic705-text"]()}, el("ic705-text").value.trim());
   };
   messageDialog.showModal();
   };
@@ -72,15 +98,15 @@ el("tx-send").onclick = () => {
 el("openhpsdr-send").onsubmit = async event => {
   event.preventDefault();
   const plan = state?.sessionRequested;
-  const mode = plan?.slices.find(slice => ["FT8", "FT4"].includes(slice.mode) && slice.offsetHz === 0)?.mode;
+  const mode = txMode();
   if (plan?.source !== "openhpsdr" || !mode) return;
-  await tx.send(state.configRevision, state.sessionId, mode, el("openhpsdr-message").value.trim());
+  await tx.send(state.configRevision, state.sessionId, mode, el("openhpsdr-message").value.trim(), cqPeriod["openhpsdr-message"]());
   };
 
 el("tci-send").onclick = async () => {
   if (!state?.effective?.tciTransmit || state.phase !== "running") return;
-  const mode = state.sessionRequested?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode))?.mode;
-  if (mode) await tx.send(state.configRevision, state.sessionId, mode, el("tci-message").value.trim());
+  const mode = txMode();
+  if (mode) await tx.send(state.configRevision, state.sessionId, mode, el("tci-message").value.trim(), cqPeriod["tci-message"]());
 };
 
 async function pollTx() {
@@ -315,9 +341,9 @@ function render(snapshot) {
   }
   updateStation();
   const radio = state.sessionRequested;
-  const txMode = radio?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode) && slice.offsetHz === 0)?.mode;
-  el("openhpsdr-send").hidden = state.phase !== "running" || radio?.source !== "openhpsdr" || !txMode;
-  if (txMode) text("openhpsdr-submit", "Send " + txMode + " once");
+  const currentMode = txMode();
+  el("openhpsdr-send").hidden = state.phase !== "running" || radio?.source !== "openhpsdr" || !currentMode;
+  if (currentMode) text("openhpsdr-submit", "Send " + currentMode + " once");
   text("center", hasFrequency ? mhz(plan.centerHz) : "—");
   text("rate", plan ? formatRate(plan.rateHz) : "—");
   const gain = formatGain(selectedPlan?.gain);

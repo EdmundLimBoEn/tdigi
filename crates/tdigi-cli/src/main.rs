@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod output;
+mod periods;
 mod qrz;
 
 mod tci;
@@ -101,6 +102,8 @@ enum Command {
     },
     /// Send one scheduled FT8 or FT4 message using a trusted OpenHPSDR station profile
     OpenhpsdrTx {
+        #[command(flatten)]
+        periods: periods::Selection,
         #[arg(long)]
         settings: PathBuf,
         #[arg(long)]
@@ -130,6 +133,8 @@ enum Command {
 
 #[derive(Subcommand)]
 enum M1 {
+    /// Summarize even and odd FT8 or FT4 periods in the last 500 JSONL rows.
+    Periods(periods::Periods),
     /// Check DXCC worked and confirmed status in a saved award store
     LookupAwards(lookup_awards::LookupAwards),
     #[command(
@@ -1010,6 +1015,7 @@ fn log_source(
 }
 
 fn openhpsdr_tx(
+    periods: periods::Selection,
     path: &std::path::Path,
     message: &str,
     jt9: &std::path::Path,
@@ -1018,10 +1024,8 @@ fn openhpsdr_tx(
     use std::time::{Duration, Instant};
     use tdigi_core::{
         radio::registry::openhpsdr::Waveform,
-        settings::{TransmitParity, TransmitPtt, transmit_band_allowed},
-        transmit::{
-            Parity, StandardMessage, WaveEncoder, controller::Controller, schedule_slot, text,
-        },
+        settings::{TransmitPtt, transmit_band_allowed},
+        transmit::{StandardMessage, WaveEncoder, controller::Controller, schedule_slot, text},
     };
     let settings = Settings::load(path, true)?;
     let config = settings.runtime()?;
@@ -1053,6 +1057,10 @@ fn openhpsdr_tx(
     let interrupt = cancel.clone();
     ctrlc::set_handler(move || interrupt.cancel())?;
     let message = StandardMessage::parse(message)?;
+    if message.sender() != settings.station.call {
+        return Err(text::SENDER_MISMATCH.into());
+    }
+    let parity = periods.select(mode, *freq_hz as u64, &message, tx.parity)?;
     tdigi_core::callsigns::Callsigns::open().remember_message(message.as_str());
     let samples =
         WaveEncoder::new(jt9)?.encode(mode, &message, tx.offset_hz.into(), tx.level, &cancel)?;
@@ -1074,10 +1082,6 @@ fn openhpsdr_tx(
         });
         let result = (|| {
             let mut sink = Waveform::prepare(iq, &samples)?;
-            let parity = match tx.parity {
-                TransmitParity::Even => Parity::Even,
-                TransmitParity::Odd => Parity::Odd,
-            };
             let schedule = schedule_slot(
                 mode,
                 parity,
@@ -1239,6 +1243,7 @@ fn run(cli: Cli, console: &Console) -> Result<()> {
             logbook,
         } => return qrz::log(settings, contact, logbook),
         Command::OpenhpsdrTx {
+            periods,
             settings,
             message,
             jt9,
@@ -1249,6 +1254,7 @@ fn run(cli: Cli, console: &Console) -> Result<()> {
                 return Err("Confirm operating privileges with --arm.".into());
             }
             return openhpsdr_tx(
+                periods,
                 &settings,
                 &message,
                 &jt9,
@@ -1341,6 +1347,7 @@ fn receive_inner(
             )?;
             return Ok(());
         }
+        M1::Periods(args) => return args.run(),
         M1::CheckJs8 => return check_js8(),
         M1::Waterfall(args) => return run_interruptible(|cancel| args.export(cancel)),
         M1::Spectrum(args) => return args.run(),
@@ -1700,6 +1707,7 @@ fn receive_inner(
             (common.with_depth(config), true, common.show_plan)
         }
         M1::CheckJt9 { .. }
+        | M1::Periods(_)
         | M1::CheckJs8
         | M1::Waterfall(_)
         | M1::Spectrum(_)

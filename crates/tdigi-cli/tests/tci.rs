@@ -140,7 +140,7 @@ fn send_checks_the_sending_station_before_opening_the_encoder() {
             ("K0EDL K1ABC -12", "station.call"),
             ("CQ DX K1ABC FN42", "station.call"),
             ("CQ K0EDL/P", "station.call"),
-            ("K1ABC K0EDL -12", "missing-jt9"),
+            ("K1ABC K0EDL -12", "Wait for a live decode"),
             ("cq dx k0edl oj11", "missing-jt9"),
         ] {
             // A matching call can reach encoder lookup, but cannot produce audio.

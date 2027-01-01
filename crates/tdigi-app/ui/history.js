@@ -183,6 +183,12 @@ export class History {
       }
     }
     this.inspector.append(details);
+    const prepare = this.prepareReply?.(record);
+    if (prepare) {
+      const button = node("button", "Prepare reply");
+      button.onclick = prepare;
+      this.inspector.append(button);
+    }
     if (record.spot?.comment) this.inspector.append(node("p", record.spot.comment));
     if (record.notice) this.inspector.append(node("p", record.notice));
     const matches = related(this.records, record);

@@ -1,3 +1,4 @@
+import { PeriodLists } from "./periods.js";
 import { sharedColumns } from "./history.js";
 import { HighlightReducer, customColors } from "./highlights.js";
 import { modes, configuredSlices, plannedSlices, sessionPlan, modeKey, freq, groupedFreq } from "./modes.js";
@@ -192,6 +193,9 @@ export class Feed {
         continue;
       }
       const combined = this.history && !this.history.mode;
+      const split = this.history?.mode === mode && (mode === "ft8" || mode === "ft4");
+      if (split) panel.periods ??= new PeriodLists(panel);
+      const periodRows = {even: [], odd: []};
       const fragment = document.createDocumentFragment();
       for (const record of [...visible].reverse()) {
         this.rowsBuilt = (this.rowsBuilt ?? 0) + 1;
@@ -212,7 +216,7 @@ export class Feed {
         }
         if (record.js8?.complete === false) row.dataset.partial = "true";
         const stamp = new Date(record.slotUtc);
-        for (const [, key] of combined ? sharedColumns : panel.columns) {
+        for (const [, key] of combined ? sharedColumns : split ? panel.periods.columns : panel.columns) {
           let cell;
           if (key === "mode") {
             cell = element("td", key, record.mode);
@@ -254,8 +258,10 @@ export class Feed {
         }
         if (record.mode === "CW" && record.confidence != null && record.confidence < .5) row.classList.add("low-confidence");
         this.history?.add(row, record);
-        if (!combined) fragment.append(row);
+        if (split) periodRows[record.period].push(row);
+        else if (!combined) fragment.append(row);
       }
+      if (split) panel.periods.render(visible, periodRows, columns, this.history.invoke);
       panel.empty.hidden = visible.length > 0 || !configured.length;
       if (!panel.empty.hidden) panel.empty.textContent = !lines.length ? "No decoded messages yet." : this.filter.value === "mine" ? "No messages for my call." : "No CQ messages in retained activity";
       panel.body.replaceChildren(fragment);

@@ -118,13 +118,13 @@ export class TransmitControls {
     }
   }
 
-  async send(expectedRevision, expectedSessionId, mode, message) {
+  async send(expectedRevision, expectedSessionId, mode, message, cqPeriod) {
     if (!this.armed || !message || this.stopping || this.stopError || this.sending) return;
     this.sending = true;
     const pending = ++this.request;
     try {
       const status = await this.invoke("tx_send", { expectedRevision, expectedSessionId,
-        expectedEpoch: this.requestEpoch, mode, message });
+        expectedEpoch: this.requestEpoch, mode, message, ...(cqPeriod && {cqPeriod}) });
       if (pending > this.lastStop) this.render(status);
     } catch (error) {
       if (pending === this.request) {

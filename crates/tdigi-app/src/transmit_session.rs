@@ -18,7 +18,7 @@ use tdigi_core::{
     Cancel, Result,
     decoder::Mode,
     radio::interfaces::{PttControl, PttProvider},
-    settings::{Settings, TransmitParity, TransmitPtt},
+    settings::{Settings, TransmitPtt},
     transmit::{
         Parity, StandardMessage, WaveEncoder,
         controller::{Controller, UnconfirmedOutput},
@@ -78,6 +78,8 @@ fn stop_warning(output: UnconfirmedOutput) -> &'static str {
 }
 
 struct Request {
+    periods: tdigi_core::transmit::periods::TxPeriods,
+    cq_period: Option<Parity>,
     settings: Settings,
     target: TransmitTarget,
     message: StandardMessage,
@@ -261,6 +263,8 @@ impl TxSession {
 
     fn validate_request(&self, context: TransmitContext, text: &str) -> Result<Request> {
         let TransmitContext {
+            periods,
+            cq_period,
             mut settings,
             target,
             tci,
@@ -323,6 +327,8 @@ impl TxSession {
         let message = StandardMessage::parse(text)
             .map_err(|_| tdigi_core::transmit::text::INVALID_MESSAGE)?;
         Ok(Request {
+            periods,
+            cq_period,
             settings,
             target,
             message,
@@ -337,7 +343,7 @@ impl TxSession {
         context: Result<TransmitContext>,
         text: &str,
         expected_epoch: u64,
-    ) -> Result<(u64, Cancel, Request)> {
+    ) -> Result<(u64, Cancel, Request, Parity)> {
         let request = context.and_then(|context| self.validate_request(context, text));
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         if expected_epoch == u64::MAX || self.stop_epoch() != expected_epoch {
@@ -362,6 +368,14 @@ impl TxSession {
         if !armed {
             return Err(tdigi_core::transmit::text::ARM_REQUIRED.into());
         }
+        let parity = request
+            .periods
+            .select(
+                &request.message,
+                request.cq_period,
+                request.settings.transmit.parity,
+            )
+            .inspect_err(|error| inner.state = error)?;
         inner.next_id = inner
             .next_id
             .checked_add(1)
@@ -378,7 +392,7 @@ impl TxSession {
             releases: Arc::new(()),
         });
         inner.state = tdigi_core::transmit::text::PREPARING;
-        Ok((id, cancel, request))
+        Ok((id, cancel, request, parity))
     }
 
     pub fn queue(
@@ -387,7 +401,7 @@ impl TxSession {
         text: &str,
         expected_epoch: u64,
     ) -> Result<()> {
-        let (id, cancel, request) = self.prepare(context, text, expected_epoch)?;
+        let (id, cancel, request, parity) = self.prepare(context, text, expected_epoch)?;
         let session = self.clone();
         let spawn = thread::Builder::new()
             .name("tx-session".into())
@@ -401,7 +415,7 @@ impl TxSession {
                 let receiver_cancel = request.receiver_cancel.clone();
                 let watched = receiver_cancel.clone();
                 thread::spawn(move || watch_receiver(observer, id, watched, wait));
-                let result = session.run(id, cancel, request);
+                let result = session.run(id, cancel, request, parity);
                 let _ = finished.send(());
                 session.finish_worker(id, result, &receiver_cancel);
                 drop(guard);
@@ -414,7 +428,7 @@ impl TxSession {
         Ok(())
     }
 
-    fn run(&self, id: u64, cancel: Cancel, request: Request) -> Result<()> {
+    fn run(&self, id: u64, cancel: Cancel, request: Request, parity: Parity) -> Result<()> {
         let Request {
             settings,
             target,
@@ -422,6 +436,7 @@ impl TxSession {
             executable,
             ptt,
             receiver_cancel,
+            ..
         } = request;
         let mode = target.mode;
         let encoder = WaveEncoder::new(&executable)?;
@@ -531,10 +546,6 @@ impl TxSession {
             job.controller = Some(controller.clone());
             inner.state = tdigi_core::transmit::text::SCHEDULED;
         }
-        let parity = match settings.transmit.parity {
-            TransmitParity::Even => Parity::Even,
-            TransmitParity::Odd => Parity::Odd,
-        };
         let now = OffsetDateTime::now_utc();
         let schedule = schedule_slot(mode, parity, now, Instant::now())?;
         match output {
@@ -818,6 +829,8 @@ mod tests {
             address: "127.0.0.1:4532".into(),
         });
         TransmitContext {
+            periods: Default::default(),
+            cq_period: None,
             settings,
             target: TransmitTarget {
                 mode: Mode::Ft8,
@@ -1082,6 +1095,54 @@ mod tests {
     }
 
     #[test]
+    fn prepared_periods_drive_the_next_utc_slot_for_replies_and_cq() {
+        let now = time::macros::datetime!(2027-01-01 00:00 UTC);
+        for (mode, ms) in [(Mode::Ft8, 15_000), (Mode::Ft4, 7_500)] {
+            for (heard, message, choice, delay) in [
+                (0, "K1ABC K0EDL OJ11", None, ms),
+                (ms, "K1ABC K0EDL R-10", None, 2 * ms),
+                (0, "CQ DX K0EDL OJ11", Some(Parity::Even), 2 * ms),
+                (ms, "CQ K0EDL OJ11", Some(Parity::Odd), 3 * ms),
+            ] {
+                let session = TxSession::default();
+                session.set_hotkey_ready(true);
+                let mut ctx = context();
+                ctx.target.mode = mode;
+                ctx.cq_period = choice;
+                let utc = now + time::Duration::milliseconds(heard);
+                ctx.periods.observe(mode, utc, Some("K1ABC"));
+                session.arm(&ctx, true, session.stop_epoch()).unwrap();
+                let (id, _, request, parity) = session
+                    .prepare(Ok(ctx), message, session.stop_epoch())
+                    .unwrap();
+                let schedule = schedule_slot(
+                    request.target.mode,
+                    parity,
+                    utc + time::Duration::seconds(1),
+                    Instant::now(),
+                )
+                .unwrap();
+                assert_eq!(schedule.slot_utc, now + time::Duration::milliseconds(delay));
+                session.finish(id);
+            }
+        }
+    }
+
+    #[test]
+    fn missing_period_consumes_arm_without_starting_a_worker() {
+        let session = TxSession::default();
+        session.set_hotkey_ready(true);
+        let ctx = context();
+        session.arm(&ctx, true, session.stop_epoch()).unwrap();
+        let err = session
+            .queue(Ok(ctx), "K1ABC K0EDL OJ11", session.stop_epoch())
+            .unwrap_err();
+        assert_eq!(err.to_string(), text::NO_OBSERVATION);
+        assert_eq!(session.status().state, text::NO_OBSERVATION);
+        assert!(!session.status().armed && !session.status().active);
+    }
+
+    #[test]
     fn transmit_arm_prepares_only_one_matching_request() {
         let session = TxSession::default();
         session.set_hotkey_ready(true);
@@ -1089,7 +1150,7 @@ mod tests {
         approved.target.mode = Mode::Ft4;
         session.arm(&approved, true, session.stop_epoch()).unwrap();
         let epoch = session.stop_epoch();
-        let (id, _, request) = session
+        let (id, _, request, _) = session
             .prepare(Ok(approved), "CQ K0EDL OJ11", epoch)
             .unwrap();
         assert_eq!(request.target.mode, Mode::Ft4);

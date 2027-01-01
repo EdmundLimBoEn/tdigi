@@ -13,8 +13,8 @@ use tdigi_core::{
         interfaces::RigControl,
         tci::{Client, Settings, Stream, Transmitter},
     },
-    settings::{TransmitParity, TransmitPtt, transmit_band_allowed},
-    transmit::{Parity, StandardMessage, WaveEncoder, controller::Controller, schedule_slot},
+    settings::{TransmitPtt, transmit_band_allowed},
+    transmit::{StandardMessage, WaveEncoder, controller::Controller, schedule_slot},
 };
 use time::OffsetDateTime;
 
@@ -66,6 +66,8 @@ impl Cat {
 
 #[derive(Args)]
 pub struct Send {
+    #[command(flatten)]
+    periods: crate::periods::Selection,
     /// Your local TDIGI settings with TCI PTT enabled.
     #[arg(long)]
     settings: PathBuf,
@@ -106,6 +108,14 @@ impl Send {
                 "The sending callsign must match station.call in the settings file.".into(),
             );
         }
+        let mode = if self.mode == "ft8" {
+            Mode::Ft8
+        } else {
+            Mode::Ft4
+        };
+        let parity = self
+            .periods
+            .select(mode, self.frequency, &message, tx.parity)?;
         tdigi_core::callsigns::Callsigns::open().remember_message(message.as_str());
         let settings =
             Settings::from_source(profile.source.as_ref().ok_or("Select a TCI source.")?)?;
@@ -124,11 +134,6 @@ impl Send {
                 let _ = writeln!(io::stderr().lock(), "Check PTT on the radio.");
             }
         })?;
-        let mode = if self.mode == "ft8" {
-            Mode::Ft8
-        } else {
-            Mode::Ft4
-        };
         let samples = WaveEncoder::new(&self.jt9)?.encode(
             mode,
             &message,
@@ -136,10 +141,6 @@ impl Send {
             tx.level,
             &cancel,
         )?;
-        let parity = match tx.parity {
-            TransmitParity::Even => Parity::Even,
-            TransmitParity::Odd => Parity::Odd,
-        };
         let schedule = schedule_slot(mode, parity, OffsetDateTime::now_utc(), Instant::now())?;
         let _ = writeln!(
             io::stderr().lock(),
