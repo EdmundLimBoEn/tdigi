@@ -8,6 +8,7 @@ const stale = {code: "StaleRevision", message: "Scope viewport changed"};
 function listenQueue(t) {
   const nodes = {}, calls = [];
   const el = id => nodes[id] ??= {id, options: [], style: {}, dataset: {}, querySelectorAll: () => [],
+    focus() { document.activeElement = this; },
     setAttribute(key, value) { this[key] = value; }};
   const plot = {addEventListener() {}, getBoundingClientRect: () => ({left: 0, width: 1000}),
     hasPointerCapture: () => false};
@@ -158,13 +159,41 @@ test("Off following a queued waterfall click keeps its view guard until acknowle
   await ui.acceptSilence("off", 11);
 });
 
+test("arrow steps update the focused MHz field before Enter can restore the old value", t => {
+  const ui = listenQueue(t);
+  const input = ui.el("listen-frequency");
+  input.setCustomValidity = () => {};
+  document.activeElement = input;
+  input.onkeydown({key: "ArrowUp", preventDefault() {}, currentTarget: input});
+  assert.equal(input.value, "14.074100");
+  assert.equal(ui.take().request.plan.dialHz, 14074100);
+});
+
+test("Escape clears an invalid edit and returns to the dial without tuning", t => {
+  const ui = listenQueue(t);
+  const input = ui.el("listen-frequency");
+  input.value = "bad";
+  input.setCustomValidity = message => { input.error = message; };
+  input.reportValidity = () => {};
+  document.activeElement = input;
+  const press = key => input.onkeydown({key, preventDefault() {}, currentTarget: input});
+  press("Enter");
+  assert.ok(input.error);
+  press("Escape");
+  assert.equal(input.error, "");
+  assert.equal(input.value, "14.074000");
+  assert.equal(document.activeElement, ui.el("dial"));
+  assert.deepEqual(ui.calls, []);
+});
+
 test("typing an absolute frequency replaces a queued click and its view guard", async t => {
   const ui = listenQueue(t);
   ui.el("listen-up").onclick();
   const step = ui.take();
   ui.clickWaterfall();
   ui.el("listen-frequency").onkeydown({key: "Enter", preventDefault() {},
-    currentTarget: {value: "14.077", blur() {}}});
+    currentTarget: {value: "14.077"}});
+  assert.equal(document.activeElement, ui.el("dial"));
   ui.silence("off");
   step.resolve(ui.snapshot({plan: step.request.plan, revision: 7},
     {listenRequestId: 9, scopeView: {revision: 6}}));

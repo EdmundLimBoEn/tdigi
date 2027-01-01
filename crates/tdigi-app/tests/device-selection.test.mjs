@@ -8,7 +8,7 @@ function picker(t, kind, profile) {
   const elements = new Map([["drawer", new EventTarget()]]);
   const el = id => {
     if (!elements.has(id)) elements.set(id, {
-      value: "", querySelectorAll: () => [], addEventListener() {}, append() {}, focus() {}, scrollIntoView() {},
+      value: "", querySelectorAll: () => [], addEventListener() {}, append() {}, focus() { document.activeElement = this; }, scrollIntoView() {},
       get valueAsNumber() { return Number(this.value); },
     });
     return elements.get(id);
@@ -195,7 +195,10 @@ test("IC-7760 restores the receiver independently of channel and keeps edits acr
   settings.setSourceManifests([{ id: "ic7760", label: "IC-7760", enabled: true }]);
   settings.qrz.open = async () => {};
   settings.preferences.open = async () => { settings.preferences.snapshot = { revision: 7, settings: { source } }; };
-  await settings.open();
+  const opener = el("source-picker-shortcut");
+  await settings.open("receiver", opener);
+  assert.equal(document.activeElement, el("tab-receiver"));
+  assert.equal(el("source-picker").open, true);
   assert.equal(el("ic7760-receiver").value, "sub");
   assert.equal(el("ic7760-virtual-port").value, "a");
   assert.equal(channel.valueAsNumber, 0);
@@ -205,6 +208,7 @@ test("IC-7760 restores the receiver independently of channel and keeps edits acr
   channel.value = "1";
   for (let i = 0; i < 2; i++) {
     drawer.close();
+    assert.equal(document.activeElement, i ? el("settings") : opener);
     await settings.open();
     await scan([["line-in", "Codec"]]);
   }

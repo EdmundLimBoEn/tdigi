@@ -18,16 +18,16 @@
 </dialog>
 <header class="titlebar">
   <div class="brand" title="Total Digital"><span class="logo" aria-hidden="true"></span>TDIGI</div>
-  <button id="source-picker-shortcut" title="Receiver settings"><span id="source">Choose a source in Settings.</span> ▾</button>
+  <button id="source-picker-shortcut" aria-haspopup="dialog" aria-controls="drawer" title="Receiver settings"><span id="source">Choose source</span> ▾</button>
   <div class="title-mid"><span id="band" hidden></span><button id="dial" disabled title="Edit listening frequency">—</button> MHz</div>
   <div class="transport">
     <button id="start" disabled>Start receive</button><button id="stop" disabled>Stop</button>
     <button id="record" aria-pressed="false" title="Save to Downloads/TDIGI Sessions" disabled>Record</button>
     <output id="record-time" hidden></output>
   </div>
-  <button type="button" id="listen-toggle" aria-pressed="false" disabled>Listen</button><output id="listen-status" role="status"></output><button type="button" id="listen-settings" aria-controls="listen-controls" aria-expanded="false" disabled>Audio ▾</button>
+  <button type="button" id="listen-toggle" aria-pressed="false" disabled>Listen</button><button type="button" id="listen-settings" aria-controls="listen-controls" aria-expanded="false" disabled>Audio ▾</button>
   <button id="inspector-toggle" aria-pressed="true" aria-controls="inspector" aria-label="Call history" title="Call history"><svg viewBox="0 0 20 20"><rect x="1" y="3" width="18" height="14" rx="3"/><path d="M13 3v14"/></svg></button>
-  <button id="settings" aria-haspopup="dialog" aria-controls="drawer"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.2 2.2M17.6 17.6l2.2 2.2M2 12h3M19 12h3M4.2 19.8l2.2-2.2M17.6 6.4l2.2-2.2"/></svg> Settings</button>
+  <button id="settings" aria-keyshortcuts="Control+, Meta+," aria-haspopup="dialog" aria-controls="drawer"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.2 2.2M17.6 17.6l2.2 2.2M2 12h3M19 12h3M4.2 19.8l2.2-2.2M17.6 6.4l2.2-2.2"/></svg> Settings</button>
 </header>
 <div class="toolbar" id="tci-tx" hidden>
   <label for="tci-message">TCI message</label>
@@ -47,6 +47,12 @@
   <span id="swl">SWL MODE — RX ONLY, TX DISABLED</span>
   <span id="tx-state" role="status">Not transmitting</span><span id="tx-watchdog">Watchdog off</span><button type="button" id="tx-arm">Arm TX</button><button type="button" id="tx-send" hidden>Send message</button><button type="button" id="tx-stop" aria-keyshortcuts="Control+Alt+Shift+T" title="Stop transmitting (Ctrl+Alt+Shift+T). Not available on Linux Wayland.">Stop TX</button>
 </div>
+<section id="setup" aria-labelledby="setup-title" hidden>
+  <h2 id="setup-title">Set up your receiver</h2>
+  <p>Choose a radio, a network receiver or an IQ recording. For USB audio, select the input and radio preset under Receiver.</p>
+  <button id="setup-source" aria-haspopup="dialog" aria-controls="drawer">Choose source</button>
+  <button id="setup-audio" aria-haspopup="dialog" aria-controls="drawer">Audio output</button>
+</section>
 <section class="scope" aria-label="Shared spectrum">
   <div class="bandmap" id="bandmap"></div>
   <div class="scope-plot">
@@ -65,7 +71,14 @@
       <button id="listen-high-handle" type="button" aria-label="Filter high edge"></button>
     </div>
   </div>
-  <div class="axis" id="axis"></div>
+  <div class="axis" id="axis" title="Scroll on a number to tune. Scroll between numbers to zoom."></div>
+  <div id="zoom">
+    <div class="scale"><span id="scale-floor">— dBFS</span><span id="power-key" aria-hidden="true"></span><span id="scale-ceiling">— dBFS</span></div>
+    <output id="listen-status" role="status"></output><div class="spacer"></div>
+    <span class="dim" id="radio-scope-label" hidden>Radio scope · No I/Q · Click to tune VFO</span>
+    <button id="zoom-out" aria-label="Zoom out">−</button><button id="span" title="Reset zoom" disabled></button><button id="zoom-in" aria-label="Zoom in">+</button>
+    <button type="button" id="scope-full" disabled>Full IQ span</button>
+  </div>
   <div id="listen-controls" hidden>
     <label>Mode <select id="listen-mode"><option>AM</option><option>NFM</option><option>WFM</option><option>USB</option><option>LSB</option><option>CW</option></select></label>
     <label>Freq (MHz) <input id="listen-frequency" type="text" inputmode="decimal" spellcheck="false"></label>
@@ -95,9 +108,6 @@
   <button id="pane-menu" popovertarget="pane-options">Panes ▾</button>
   <button id="panes" aria-haspopup="dialog" aria-controls="drawer" disabled>Panes settings</button>
   <div id="pane-options" popover><div id="pane-checks" role="group" aria-label="Visible modes"></div><button id="decoder-settings">Decoder settings…</button></div>
-  <span class="dim" id="radio-scope-label" hidden>Radio scope · No I/Q · Click to tune VFO</span>
-  <div id="zoom"><button id="zoom-out" aria-label="Zoom out">−</button><button id="span" title="Reset zoom" disabled></button><button id="zoom-in" aria-label="Zoom in">+</button>
-    <button type="button" id="scope-full" disabled>Full IQ span</button></div>
 </nav>
 <main>
   <div id="panels" aria-label="Activity">
@@ -122,7 +132,7 @@
     <details class="receiver-detail">
       <summary id="metrics-kind">IQ</summary>
       <div class="receiver-metrics">
-        <div class="scale"><span id="scale-floor">— dBFS</span><span id="power-key" aria-hidden="true"></span><span id="scale-ceiling">— dBFS</span><span id="scope-info" class="dim">Relative dBFS / FFT bin</span><span id="scope-status">Waiting for IQ</span></div>
+        <div class="scale"><span id="scope-info" class="dim">Relative dBFS / FFT bin</span><span id="scope-status">Waiting for IQ</span></div>
         <span>RF center <b id="center">—</b></span><span>Sample rate <b id="rate">—</b></span><span>Gain <b id="gain">—</b></span>
         <span id="config-label"></span><span><span id="capture-kind">IQ</span> <b id="captured">—</b></span><span>Lost samples <b id="lost">—</b></span><span>Overflows <b id="overflows">—</b></span><span>Unknown gaps <b id="unknown">—</b></span><span>Slots <b id="slots">—</b></span><span>Dropped slots <b id="dropped">—</b></span><span>Clipped PCM <b id="clipped">—</b></span><span id="cw-drops" hidden></span><span id="timing"></span>
       </div>
@@ -151,17 +161,20 @@
   </form>
 </dialog>
 <dialog id="drawer" aria-labelledby="settings-title">
-  <div class="banner" id="swl-dialog">SWL MODE — RX ONLY, TX DISABLED</div><header><div><h2 id="settings-title">Receive settings</h2><p id="tx-stop-warning" role="alert"></p></div><button type="button" id="tx-stop-dialog" aria-keyshortcuts="Control+Alt+Shift+T" title="Stop transmitting (Ctrl+Alt+Shift+T). Not available on Linux Wayland.">Stop TX</button><button type="button" id="dismiss" aria-label="Close settings">×</button></header>
-  <nav id="settings-tabs" role="tablist" aria-label="Settings">
-    <button type="button" role="tab" id="tab-general" aria-controls="panel-general" aria-selected="true">General</button>
-    <button type="button" role="tab" id="tab-receiver" aria-controls="panel-receiver" aria-selected="false" tabindex="-1">Receiver</button>
-    <button type="button" role="tab" id="tab-audio" aria-controls="panel-audio" aria-selected="false" tabindex="-1">Audio</button>
-    <button type="button" role="tab" id="tab-frequencies" aria-controls="panel-frequencies" aria-selected="false" tabindex="-1">Frequencies</button>
-    <button type="button" role="tab" id="tab-reporting" aria-controls="panel-reporting" aria-selected="false" tabindex="-1">Reporting</button>
-    <button type="button" role="tab" id="tab-colors" aria-controls="panel-colors" aria-selected="false" tabindex="-1">Colors</button>
-    <button type="button" role="tab" id="tab-panes" aria-controls="panel-panes" aria-selected="false" tabindex="-1">Panes</button>
-    <button type="button" role="tab" id="tab-advanced" aria-controls="panel-advanced" aria-selected="false" tabindex="-1">Advanced</button>
-  </nav>
+  <div class="drawer-heading">
+    <div class="banner" id="swl-dialog">SWL MODE — RX ONLY, TX DISABLED</div>
+    <header><div><h2 id="settings-title">Receive settings</h2><p id="tx-stop-warning" role="alert"></p></div><button type="button" id="tx-stop-dialog" aria-keyshortcuts="Control+Alt+Shift+T" title="Stop transmitting (Ctrl+Alt+Shift+T). Not available on Linux Wayland.">Stop TX</button><button type="button" id="dismiss" aria-label="Close settings">×</button></header>
+    <nav id="settings-tabs" role="tablist" aria-label="Settings">
+      <button type="button" role="tab" id="tab-general" aria-controls="panel-general" aria-selected="true">General</button>
+      <button type="button" role="tab" id="tab-receiver" aria-controls="panel-receiver" aria-selected="false" tabindex="-1">Receiver</button>
+      <button type="button" role="tab" id="tab-audio" aria-controls="panel-audio" aria-selected="false" tabindex="-1">Audio</button>
+      <button type="button" role="tab" id="tab-frequencies" aria-controls="panel-frequencies" aria-selected="false" tabindex="-1">Frequencies</button>
+      <button type="button" role="tab" id="tab-reporting" aria-controls="panel-reporting" aria-selected="false" tabindex="-1">Reporting</button>
+      <button type="button" role="tab" id="tab-colors" aria-controls="panel-colors" aria-selected="false" tabindex="-1">Colors</button>
+      <button type="button" role="tab" id="tab-panes" aria-controls="panel-panes" aria-selected="false" tabindex="-1">Panes</button>
+      <button type="button" role="tab" id="tab-advanced" aria-controls="panel-advanced" aria-selected="false" tabindex="-1">Advanced</button>
+    </nav>
+  </div>
   <p id="edit-status" role="status"></p>
   <section id="panel-receiver" role="tabpanel" aria-labelledby="tab-receiver" hidden>
   <details id="source-picker" open>
@@ -210,9 +223,12 @@
       </fieldset>
       <fieldset data-source-kind="usbAudio" hidden disabled>
         <legend>USB audio / stereo IQ</legend>
-        <label for="usb-device">Audio input</label>
-        <select id="usb-device"><option value="default">System default</option></select>
-        <button id="usb-scan" type="button">Refresh inputs</button>
+        <div class="device-picker">
+          <div><label for="usb-device">Audio input</label>
+            <select id="usb-device"><option value="default">System default</option></select>
+          </div>
+          <button id="usb-scan" type="button">Refresh inputs</button>
+        </div>
         <label for="usb-channel">Input channels</label>
         <select id="usb-channel">
           <option value="mono">Mono</option><option value="left">Left</option>
@@ -220,13 +236,18 @@
           <option id="usb-iq" value="iq">Stereo IQ (I left, Q right)</option>
         </select>
         <label><input type="checkbox" id="usb-swap" disabled> Swap I and Q</label>
-        <label for="usb-rate">Sample rate (Hz)</label>
-        <input id="usb-rate" type="number" min="12000" max="3200000" step="50" value="48000" required>
-        <label for="usb-center">Radio dial (Hz)</label>
-        <input id="usb-center" type="number" min="1" value="14074000" required>
+        <div class="fields">
+          <div><label for="usb-rate">Sample rate (Hz)</label>
+            <input id="usb-rate" type="number" min="12000" max="3200000" step="50" value="48000" required>
+          </div>
+          <div><label for="usb-center">Radio dial (Hz)</label>
+            <input id="usb-center" type="number" min="1" value="14074000" required>
+          </div>
+        </div>
         <label for="usb-radio">Radio preset</label>
         <select id="usb-radio">
-          <option value="">Manual dial or rigctld</option>
+          <option value="">Manual dial, rigctld or flrig</option>
+          <option value="xiegu-g90">Xiegu G90</option>
           <option value="ic705">Icom IC-705</option><option value="ic7300">Icom IC-7300</option>
           <option value="ic7610">Icom IC-7610</option><option value="ic9700">Icom IC-9700</option>
           <option value="ic905">Icom IC-905</option>
@@ -252,10 +273,12 @@
             <input id="native-address" pattern="[0-9a-fA-F]{2}" required>
           </div>
         </fieldset>
-        <label for="usb-cat-kind">Follow dial and mode</label>
-        <select id="usb-cat-kind"><option value="">Manual</option><option value="rigctld">Hamlib rigctld</option><option value="flrig">flrig XML-RPC</option></select>
-        <label for="usb-cat">CAT address (IP:port)</label>
-        <input id="usb-cat" disabled required type="text" spellcheck="false">
+        <div id="network-cat">
+          <label for="usb-cat-kind">Follow dial and mode</label>
+          <select id="usb-cat-kind"><option value="">Manual</option><option value="rigctld">Hamlib rigctld</option><option value="flrig">flrig XML-RPC</option></select>
+          <label for="usb-cat">CAT address (IP:port)</label>
+          <input id="usb-cat" disabled required type="text" spellcheck="false">
+        </div>
       </fieldset>
       <fieldset data-source-kind="ic7760-iq" hidden disabled>
         <legend>RF deck USB 3 · Receive only</legend>
@@ -344,7 +367,7 @@
   </section>
   <form id="preferences-form">
     <section id="panel-general" role="tabpanel" aria-labelledby="tab-general">
-      <h3>Station Details</h3>
+      <h3>Station details</h3>
       <div class="fields">
         <div><label for="my-call">My Call:</label><input id="my-call" type="text" maxlength="32" spellcheck="false" autocapitalize="characters"></div>
         <div><label for="my-grid">My Grid:</label><input id="my-grid" type="text" maxlength="6" spellcheck="false"></div>
@@ -362,8 +385,8 @@
       <h3>Session recording</h3>
       <label><input id="record-iq" type="checkbox"> Include raw IQ in the next recording</label>
       <p>Allow about 16 MB/s at 2.048 Msps. Audio and decodes are always saved.</p>
-      <h3>Station Information</h3>
-      <label for="station-antenna">Antenna Description</label><input id="station-antenna" type="text" maxlength="128">
+      <h3>Station information</h3>
+      <label for="station-antenna">Antenna description</label><input id="station-antenna" type="text" maxlength="128">
       <label for="adif-file">ADIF log</label><input id="adif-file" type="file" accept=".adi,.adif,text/plain">
       <button type="button" id="adif-import">Import log</button><p id="adif-status" role="status"></p>
       <label for="country-dat">Country prefixes (DAT)</label><input id="country-dat" type="file" accept=".dat,text/plain">
@@ -372,9 +395,9 @@
       <dl class="settings-status"><dt>Clock sync</dt><dd id="clock-sync">Unavailable</dd><dt>Observed</dt><dd id="clock-observed">—</dd></dl>
     </section>
     <section id="panel-audio" role="tabpanel" aria-labelledby="tab-audio" hidden>
-      <h3>Listen</h3>
-      <label for="audio-output">Output:</label>
+      <label for="audio-output">Listen output</label>
       <select id="audio-output"></select>
+      <p>Choose the radio input under Receiver.</p>
       <fieldset id="ic705-tx" hidden>
         <legend id="native-tx-title">IC-705 transmit</legend>
         <p id="ic705-advice">Use USB-D, USB modulation, simplex and a 3-minute timeout. Verify the output on a dummy load.</p>
@@ -389,7 +412,7 @@
       <p id="audio-device-status" role="status"></p>
     </section>
     <section id="panel-frequencies" role="tabpanel" aria-labelledby="tab-frequencies" hidden>
-      <h3>Working Frequencies</h3>
+      <h3>Working frequencies</h3>
       <label for="frequency-band">Band</label><select id="frequency-band"></select>
       <div id="frequency-rows"></div>
       <button id="frequency-add" type="button">Add</button><button id="frequency-reset" type="button">Reset</button>
@@ -464,8 +487,10 @@
       <p>Distance uses the decoded grid when available. A ~ value is estimated from the DXCC country centre.</p>
       <div id="decode-columns" class="toggle-list"></div>
     </section>
-    <button type="button" id="settings-reload">Reload settings</button>
-    <button id="preferences-apply" type="submit">Apply settings</button>
+    <div class="settings-actions">
+      <button type="button" id="settings-reload">Reload settings</button>
+      <button id="preferences-apply" type="submit">Apply settings</button>
+    </div>
   </form>
   <p id="settings-error" class="error" role="alert" hidden></p>
 </dialog>

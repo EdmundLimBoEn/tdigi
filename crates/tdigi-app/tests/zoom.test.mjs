@@ -72,6 +72,17 @@ near(panned.spanHz, 100000);
 near(panned.centerHz, 14060000);
 near(panByPixels({low: 14000000, span: 100000}, source, 1e6, 1000).centerHz, 14120000);
 
+const tick = {closest: () => true, matches: selector => selector === "#axis > span"};
+const plotHit = {closest: () => true, matches: () => false};
+const control = {closest: () => false};
+globalThis.document = {
+  elementFromPoint(x, y) {
+    if (x > 900 || y > 280) return control; // Drawer over the plot, or audio controls below it.
+    if (y > 250 && x === 400) return tick;
+    return plotHit;
+  }
+};
+
 // Native pinch (Linux WebKitGTK) anchors at the gesture start view and pointer frequency.
 {
   const calls = [];
@@ -85,7 +96,7 @@ near(panByPixels({low: 14000000, span: 100000}, source, 1e6, 1000).centerHz, 141
     setView(view) { calls.push(view); },
   });
   fake.nativePinch(0, 1, 400, 100); // fraction .3 -> 14.030 MHz
-  fake.nativePinch(1, 2, 400, 100);
+  fake.nativePinch(1, 2, 460, 115); // drift during the gesture cannot change the anchor
   near(calls.at(-1).spanHz, 50000);
   near(anchorHz({low: calls.at(-1).centerHz - calls.at(-1).spanHz / 2, span: calls.at(-1).spanHz}, .3), 14030000);
   fake.nativePinch(1, 0.5, 400, 100); // relative to gesture start, not cumulative
@@ -96,7 +107,13 @@ near(panByPixels({low: 14000000, span: 100000}, source, 1e6, 1000).centerHz, 141
   assert.equal(calls.length, count, "updates after end are ignored");
   fake.nativePinch(0, 1, 400, 600); // outside the plot: page must not zoom, waterfall unchanged
   fake.nativePinch(1, 2, 400, 600);
-  assert.equal(calls.length, count);
+  fake.nativePinch(0, 1, 950, 100);
+  fake.nativePinch(1, 2, 950, 100);
+  assert.equal(calls.length, count, "a drawer over the plot blocks native pinch");
+  fake.nativePinch(0, 1, 400, 260);
+  fake.nativePinch(1, 2, 400, 260);
+  near(calls.at(-1).centerHz, 14040000);
+  assert.equal(calls.length, count + 1, "pinching a frequency number zooms");
 }
 
 // Wheel events during a viewport change (frame cleared) still zoom using kept geometry.
@@ -110,23 +127,23 @@ near(panByPixels({low: 14000000, span: 100000}, source, 1e6, 1000).centerHz, 141
     scope: {frame: null, geometry: {...source}, preview: null, sourceGeometry() { return this.frame ?? this.geometry; }},
     getState: () => ({scopeView: {centerHz: 14050000, spanHz: 240000}}),
     setView(view) { calls.push(view); },
-    fraction: () => .5,
   });
   let prevented = false;
-  fake.wheel({deltaY: -100, deltaX: 0, deltaMode: 0, preventDefault() { prevented = true; }});
+  fake.wheel({clientX: 500, clientY: 100, deltaY: -100, deltaX: 0, deltaMode: 0, preventDefault() { prevented = true; }});
   assert.ok(prevented);
   assert.equal(calls.length, 1);
   near(calls[0].spanHz, 120000);
   const steps = [];
   fake.step = direction => steps.push(direction);
-  const tick = {matches: selector => selector === "#axis > span"};
-  const wheel = {target: tick, deltaY: -100, preventDefault() {}};
+  const wheel = {target: plotHit, clientX: 400, clientY: 260, deltaY: -100, preventDefault() {}};
   fake.wheel(wheel);
   fake.wheel({...wheel, deltaY: 100});
   assert.deepEqual(steps, [1, -1]);
   assert.equal(calls.length, 1);
   fake.wheel({...wheel, ctrlKey: true});
-  fake.wheel({...wheel, target: {matches: () => false}});
+  fake.wheel({...wheel, target: tick, clientX: 450});
+  near(calls.at(-1).centerHz, 14044000);
+  fake.wheel({...wheel, target: tick, clientY: 320});
   assert.equal(calls.length, 3, "pinching a label and scrolling between labels both zoom");
   assert.equal(steps.length, 2);
 }

@@ -195,9 +195,7 @@ export class ListenControls {
       this.showCursor();
     });
     this.surface = document.querySelector(".scope");
-    this.surface.addEventListener("wheel", event => {
-      if (event.target.closest(".scope-plot, #axis, #bandmap")) this.wheel(event);
-    }, {passive: false});
+    this.surface.addEventListener("wheel", event => this.wheel(event), {passive: false});
     // Trackpad pinch must never zoom the whole app, even outside the waterfall.
     for (const [phase, type] of ["gesturestart", "gesturechange", "gestureend"].entries()) {
       document.addEventListener(type, event => {
@@ -246,10 +244,14 @@ export class ListenControls {
     el("listen-frequency").onkeydown = event => {
       if (event.key === "ArrowUp" || event.key === "ArrowDown") {
         event.preventDefault();
+        if (!this.plan) return;
         this.step(event.key === "ArrowUp" ? 1 : -1);
+        event.currentTarget.setCustomValidity("");
+        event.currentTarget.value = (this.plan.dialHz / 1e6).toFixed(6);
       } else if (event.key === "Escape") {
         event.preventDefault();
-        event.currentTarget.blur();
+        event.currentTarget.setCustomValidity("");
+        el("dial").focus();
         this.writeControls();
       } else if (event.key === "Enter") {
         event.preventDefault();
@@ -258,7 +260,7 @@ export class ListenControls {
           event.currentTarget.setCustomValidity("Enter MHz with up to six decimal places");
           event.currentTarget.reportValidity();
         } else {
-          event.currentTarget.blur();
+          el("dial").focus();
           this.change({dialHz}, undefined, null);
         }
       }
@@ -321,6 +323,7 @@ export class ListenControls {
     for (const id of ["scope-full", "span", "dial", "zoom-in", "zoom-out", "listen-toggle", "listen-settings"]) el(id).disabled = !this.live;
     for (const node of el("listen-controls").querySelectorAll("input, button, select")) node.disabled = !this.live;
     if (!this.live) {
+      this.pinch = null;
       if (this.drag) this.cancel();
       this.viewCommands.clear();
       el("listen-controls").hidden = true;
@@ -395,7 +398,7 @@ export class ListenControls {
 
   stepSize(plan) { return el("listen-fine").checked ? Math.max(1, modeSpecs[plan.mode].step / 10) : modeSpecs[plan.mode].step; }
   step(direction) {
-    if (!this.target) return;
+    if (!this.target?.plan) return;
     this.change({dialHz: this.target.plan.dialHz + direction * this.stepSize(this.target.plan)});
   }
   edge(name, hz) {
@@ -593,8 +596,15 @@ export class ListenControls {
     return clamp((event.clientX - bounds.left) / bounds.width, 0, 1);
   }
 
+  scopeHit(x, y) {
+    // WebKit can keep sending wheel events to the first target in a scroll sequence.
+    const hit = document.elementFromPoint(x, y);
+    return hit?.closest(".scope-plot, #axis, #bandmap") ? hit : null;
+  }
+
   wheel(event) {
-    // Always stop the browser from scrolling or ctrl+wheel page-zooming over the plot.
+    const hit = this.scopeHit(event.clientX, event.clientY);
+    if (!hit) return;
     event.preventDefault();
     const source = this.scope.sourceGeometry?.() ?? this.scope.frame;
     if (!this.live || !source) return;
@@ -602,7 +612,7 @@ export class ListenControls {
     if (!view) return;
     const intent = wheelIntent(event);
     if (!intent.pixels) return;
-    if (intent.kind === "zoom" && !intent.pinch && event.target?.matches("#axis > span")) {
+    if (intent.kind === "zoom" && !intent.pinch && hit.matches("#axis > span")) {
       this.step(-Math.sign(intent.pixels));
       return;
     }
@@ -621,12 +631,10 @@ export class ListenControls {
   nativePinch(phase, scale, x, y) {
     const source = this.scope.sourceGeometry?.() ?? this.scope.frame;
     if (phase === 0) {
-      const bounds = (this.surface ?? this.plot).getBoundingClientRect();
-      const over = x >= bounds.left && x <= bounds.left + bounds.width && y >= bounds.top && y <= bounds.top + bounds.height;
-      if (!this.live || !source || !over) { this.pinch = null; return; }
+      if (!this.live || !source || !this.scopeHit(x, y)) { this.pinch = null; return; }
       const view = this.currentView(source);
       if (!view) { this.pinch = null; return; }
-      this.pinch = {view, source, fraction: clamp((x - bounds.left) / bounds.width, 0, 1)};
+      this.pinch = {view, source, fraction: this.fraction({clientX: x})};
       return;
     }
     const pinch = this.pinch;

@@ -148,23 +148,22 @@ const drawer = new ReceiverSettings(invoke, () => state, render, updateControls,
 document.addEventListener("keydown", event => {
   if (event.defaultPrevented || !settingsShortcut(event, navigator.platform)) return;
   event.preventDefault();
-  if (!event.repeat && !document.querySelector("dialog[open]")) el("settings").click();
+  if (!event.repeat && !el("settings").disabled && !document.querySelector("dialog[open]")) {
+    void drawer.open("general", document.activeElement === document.body ? el("settings") : document.activeElement);
+  }
 });
 el("spot-settings").onclick = async () => {
-  await drawer.open();
-  drawer.preferences.tab("general");
+  await drawer.open("general", el("spot-settings"));
+  if (!el("drawer").open || drawer.preferences.activeTab !== "general") return;
   el("cluster-title").scrollIntoView({block:"center"});
   el("cluster-enabled").focus();
 };
-el("source-picker-shortcut").onclick = () => {
-  void drawer.open();
-  drawer.preferences.tab("receiver");
-  el("source-picker").open = true;
-};
+for (const id of ["source-picker-shortcut", "setup-source", "setup-audio"]) {
+  el(id).onclick = () => drawer.open(id === "setup-audio" ? "audio" : "receiver", el(id));
+}
 for (const id of ["columns", "decoder-settings"]) el(id).onclick = () => {
   if (el("pane-options").matches(":popover-open")) el("pane-options").hidePopover();
-  void drawer.open();
-  drawer.preferences.tab(id === "columns" ? "advanced" : "panes");
+  void drawer.open(id === "columns" ? "advanced" : "panes", el(id === "columns" ? "columns" : "pane-menu"));
   el(id === "columns" ? "decode-columns" : "mode-visibility").scrollIntoView({block:"nearest"});
 };
 el("pane-options").onbeforetoggle = event => {
@@ -254,6 +253,7 @@ void updateRecording();
 function updateControls() {
   el("record").disabled = recordBusy || (!recording && state?.phase !== "running");
   const receiving = state && active(state);
+  for (const id of ["source-picker-shortcut", "setup-source", "setup-audio"]) el(id).disabled = !state || drawer.busy;
   el("start").hidden = Boolean(receiving);
   el("stop").hidden = !receiving;
   el("start").disabled = !state?.requested || receiving || commandPending || drawer.busy;
@@ -283,7 +283,9 @@ function render(snapshot) {
   state = snapshot;
   if (el("drawer").open && previousRevision !== state.configRevision && drawer.preferences.activeTab !== "receiver") drawer.loadReceiver(state);
   kiwiSlices.update(state);
-  document.querySelector("section.scope").hidden = !el("kiwi-slices").hidden;
+  const plan = displayPlan(state);
+  el("setup").hidden = !!plan;
+  document.querySelector("section.scope").hidden = !plan || !el("kiwi-slices").hidden;
   scope.update(state);
   el("tx-arm").hidden = scope.radioScope;
   el("radio-scope-label").hidden = !scope.radioScope;
@@ -296,7 +298,6 @@ function render(snapshot) {
   const requested = state.requested;
   const effective = ["idle", "failed"].includes(state.phase) ? null : state.effective;
   const selectedPlan = sessionPlan(state);
-  const plan = displayPlan(state);
   const hasFrequency = plan && (plan.source !== "ic7760-iq" || state.phase === "running");
   text("dial", hasFrequency ? mhz(plan.dialHz) : "—");
   const preferences = drawer.preferences.snapshot;
@@ -324,7 +325,7 @@ function render(snapshot) {
   text("gain", effective?.gainDb == null ? gain : (selectedPlan?.gain === "auto" ? "Auto · " : "") + effective.gainDb + " dB");
   const sourceNames = { openhpsdr: "OpenHPSDR", usbIq: "Stereo IQ", usbAudio: "USB audio", file: "File replay", rtlTcp: "rtl_tcp", soapy: "SoapySDR", webSdr: "KiwiSDR / Web-888", ic7760: "Icom IC-7760", "ic7760-iq": "IC-7760 Main I/Q" };
   const sourceName = plan => plan?.source === "driver" ? plan.label : sourceNames[plan?.source];
-  const label = selectedPlan ? sourceName(selectedPlan) + (["driver", "openhpsdr", "ic7760-iq"].includes(selectedPlan.source) ? "" : " · " + selectedPlan.label) : "Choose a source in Settings.";
+  const label = selectedPlan ? sourceName(selectedPlan) + (["driver", "openhpsdr", "ic7760-iq"].includes(selectedPlan.source) ? "" : " · " + selectedPlan.label) : "Choose source";
   const next = state.phase !== "idle" && state.sessionId && requested && state.sessionRevision !== (state.planRevision ?? state.configRevision)
     ? " · Next: " + sourceName(requested) + " · " + mhz(requested.dialHz) : "";
   const shortDevice = selectedPlan?.label.split(" — ")[0].split(" · RX")[0];
@@ -336,7 +337,7 @@ function render(snapshot) {
   if (state.decodingPaused && state.phase === "running") status.push("Requested settings");
   const failed = Object.entries(state.counters?.slotsFailedBySlice ?? {}).filter(([, count]) => count > 0);
   if (failed.length) status.unshift("Failed slots: " + formatSliceCounts(failed));
-  text("receiver-status", status.join(" · "));
+  text("receiver-status", plan ? status.join(" · ") : status[0]);
   el("receiver-status").title = el("receiver-status").textContent;
   const isLive = plan && plan.source !== "file" && plan.live !== false;
   el("tci-tx").hidden = !effective?.tciTransmit || state.phase !== "running";
@@ -716,7 +717,7 @@ function listenObservation(extra = {}) {
   const marker = el("listen-marker").getBoundingClientRect();
   const passband = el("listen-passband").getBoundingClientRect();
   return {
-    lowHz: Number(axis.lowHz), highHz: Number(axis.highHz), binHz: Number(axis.binHz),
+    lowHz: Number(axis.lowHz), highHz: Number(axis.highHz), binHz: Number(axis.binHz), rows: scope.rows,
     viewRevision: Number(axis.viewRevision), rfEpoch: Number(axis.rfEpoch), frameId: Number(scope.canvas.dataset.frameId),
     dialHz: Number(overlay.dialHz), filterLowHz: Number(overlay.lowHz), filterHighHz: Number(overlay.highHz),
     vfoRevision: Number(overlay.revision), passbandWidth: passband.width, plotWidth: plot.width,
@@ -765,14 +766,29 @@ async function listenGestureChecks() {
   const dragged = listenObservation();
   if (dragged.filterHighHz !== full.filterHighHz || dragged.filterLowHz !== full.filterLowHz || dragged.viewRevision !== full.viewRevision) throw new Error("CW marker drag changed the passband or viewport");
   await selectMode("USB");
-  let rect = scope.canvas.getBoundingClientRect();
+  const rect = scope.canvas.getBoundingClientRect();
   const anchorFraction = .6;
-  scope.canvas.dispatchEvent(new WheelEvent("wheel", {
-    bubbles: true, cancelable: true, deltaY: -300, deltaMode: 0,
-    clientX: rect.left + rect.width * anchorFraction, clientY: rect.top + 20
+  const x = rect.left + rect.width * anchorFraction;
+  const axis = el("axis").getBoundingClientRect();
+  const y = axis.top + axis.height / 2;
+  const wheel = (clientY, deltaY) => scope.canvas.dispatchEvent(new WheelEvent("wheel", {
+    bubbles: true, cancelable: true, deltaY, clientX: x, clientY
   }));
-  await waitFor(() => scope.frame?.viewRevision > full.viewRevision && Number(el("axis").dataset.viewRevision) === scope.frame.viewRevision
+  // Keep the event target on the plot as the cursor crosses into a number.
+  const beforeStep = listenObservation();
+  wheel(y, -100);
+  await waitFor(() => state.listen.plan.dialHz !== beforeStep.dialHz && !listener.listenCommands.busy, "scale tuning");
+  const stepped = listenObservation();
+  const waitView = revision => waitFor(() => scope.frame?.viewRevision > revision
+    && Number(el("axis").dataset.viewRevision) === scope.frame.viewRevision
     && scope.drawn === scope.frame.sequence && !listener.viewCommands.busy, "zoom frame");
+  window.__tdigiNativePinch(0, 1, x, y);
+  window.__tdigiNativePinch(1, 2, x + 30, y);
+  window.__tdigiNativePinch(2, 2, x + 30, y);
+  await waitView(stepped.viewRevision);
+  const pinched = listenObservation();
+  wheel(rect.top + 20, -200);
+  await waitView(pinched.viewRevision);
   const zoomed = listenObservation();
   pointerGesture(.5, .55);
   await waitFor(() => scope.frame?.viewRevision > zoomed.viewRevision && Number(el("axis").dataset.viewRevision) === scope.frame.viewRevision
@@ -800,7 +816,7 @@ async function listenGestureChecks() {
     && state.listen.audioStats.observedPeak > 0 && !listener.listenCommands.busy;
   await waitFor(appliedAudio, "applied audio branch");
   const beforeDrag = listenObservation();
-  await screenshotCheckpoint("zoom", {anchorFraction, dragged, zoomed, panned, clickFraction, expectedTuneHz});
+  await screenshotCheckpoint("zoom", {anchorFraction, dragged, beforeStep, stepped, pinched, zoomed, panned, clickFraction, expectedTuneHz});
   const filterApplied = () => appliedAudio() && !listener.drag && state.listen.revision > beforeDrag.vfoRevision
     && state.listen.plan.highHz !== beforeDrag.filterHighHz
     && state.listen.audioStats.observedPeak > 2.5 * beforeDrag.observedPeak;
@@ -915,7 +931,18 @@ async function settingsChecks() {
   el("tab-general").focus();
   el("tab-general").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true,cancelable:true}));
   const keyboardTab = document.activeElement === el("tab-receiver") && prefs.activeTab === "receiver";
-  el("tab-receiver").dispatchEvent(new KeyboardEvent("keydown",{key:"Home",bubbles:true,cancelable:true}));
+  const originalKind = el("kind").value;
+  change("kind", "usbAudio");
+  // Use the saved-preset path so this check never scans real devices.
+  el("usb-radio").value = "xiegu-g90";
+  el("usb-radio").onchange();
+  if (!el("g90-setup").getClientRects().length || el("usb-channel").value !== "mono" ||
+      !el("network-cat").hidden || el("native-address").value !== "88") throw new Error("G90 preset unavailable");
+  change("usb-radio", "");
+  change("kind", originalKind);
+  el("tab-receiver").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true,cancelable:true}));
+  if (document.activeElement !== el("tab-colors")) throw new Error("Settings row navigation failed");
+  el("tab-colors").dispatchEvent(new KeyboardEvent("keydown",{key:"Home",bubbles:true,cancelable:true}));
   change("my-grid","ZZ99");
   el("preferences-apply").click();
   await waitFor(()=>!drawer.busy && !el("settings-error").hidden,"Invalid grid rejected");
