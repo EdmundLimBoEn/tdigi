@@ -1,4 +1,6 @@
 //! Real-audio streaming Morse receiver. No transmitter or external process.
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod shootout;
 mod table;
 #[cfg(test)]
 mod tests;
