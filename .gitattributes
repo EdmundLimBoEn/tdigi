@@ -1,1 +1,3 @@
 crates/tdigi-core/src/cty.dat -text whitespace=cr-at-eol
+crates/tdigi-core/vendor/vail/src/* -text
+crates/tdigi-core/vendor/vail/LICENSE -text

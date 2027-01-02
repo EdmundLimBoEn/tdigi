@@ -6,11 +6,27 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CwDecoderChoice {
+    Native,
+    Vail,
+}
+
+impl CwDecoderChoice {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Native => "cw",
+            Self::Vail => "vail",
+        }
+    }
+}
 
 pub const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 pub const VERSION: u32 = 1;
@@ -216,6 +232,8 @@ pub struct DecodeSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback_path: Option<PathBuf>,
     pub hidden_modes: Vec<Mode>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub cw_decoders: BTreeMap<String, CwDecoderChoice>,
     pub columns: DecodeColumns,
 }
 
@@ -741,6 +759,11 @@ impl KiwiPreset {
         jt9: &Path,
     ) -> Result<(i64, Vec<Slice>)> {
         let (center, mut slices) = self.slices(id, rate, requested)?.ok_or(NO_KIWI_DIAL)?;
+        if let Some(cw) = requested.iter().find(|s| s.mode == Mode::Cw) {
+            for slice in slices.iter_mut().filter(|s| s.mode == Mode::Cw) {
+                slice.decoder.clone_from(&cw.decoder);
+            }
+        }
         slices.retain(|slice| {
             !self
                 .hidden_modes
@@ -1447,6 +1470,7 @@ impl Settings {
             _tz: self.station.tz.clone(),
         });
         config::validate(&config, config.source.is_live())?;
+        config.select_cw_decoders(&self.decode.cw_decoders);
         Ok(config)
     }
 
@@ -2719,12 +2743,14 @@ working_frequencies:
             assert_eq!(extra.center_hz, 14_030_000);
             assert_eq!(extra.slices.len(), 1);
             assert_eq!(extra.slices[0].name, "custom-cw");
+            assert_eq!(extra.slices[0].decoder, "vail");
             assert_eq!(extra.slices[0].mode, Mode::Cw);
             assert_eq!(extra.slices[0].offset_hz, 0);
         }
 
         let document = r#"version: 1
 swl: true
+decode: {cw_decoders: {kiwi2-custom-cw: vail}}
 source:
   type: web_sdr
   url: "ws://first.example:8073"

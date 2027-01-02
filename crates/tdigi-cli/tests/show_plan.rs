@@ -547,3 +547,39 @@ fn ic7760_iq_plan_follows_main_without_opening_usb() {
         );
     }
 }
+
+#[test]
+fn cw_engine_overrides_are_per_slice_and_session_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cw.yaml");
+    let profile = include_str!("../../../examples/m1-rtl-tcp.yaml").replace(
+        "slices: [{name: ft8, mode: FT8, offset_hz: 24000, decoder: jt9}]",
+        "slices:
+  - {name: near, mode: CW, decoder: cw, offset_hz: 0}
+  - {name: far, mode: CW, decoder: vail, offset_hz: 8000}",
+    );
+    fs::write(&path, &profile).unwrap();
+    let run = |args: &[&str]| run_preview(preview("live").arg("--config").arg(&path).args(args));
+    for (args, chosen) in [
+        (&[][..], "far"),
+        (
+            &["--cw-decoder=near=vail", "--cw-decoder=far=native"],
+            "near",
+        ),
+    ] {
+        let output = run(args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let plan = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(plan.matches("decoder=vail").count(), 1);
+        assert!(
+            plan.lines()
+                .any(|line| line.contains(chosen) && line.ends_with("decoder=vail"))
+        );
+    }
+    assert!(!run(&["--cw-decoder=missing=vail"]).status.success());
+    assert_eq!(fs::read_to_string(path).unwrap(), profile);
+}

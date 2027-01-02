@@ -1,7 +1,10 @@
 //! Real-audio streaming Morse receiver. No transmitter or external process.
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod shootout;
 mod table;
 #[cfg(test)]
 mod tests;
+mod vail;
 
 use crate::{
     Result,
@@ -38,6 +41,35 @@ pub struct CwEvent {
     /// Signal and timing quality heuristic, not a calibrated probability.
     pub confidence: f32,
     pub text: String,
+}
+
+pub(crate) enum CwReceiver {
+    Native(Box<CwDecoder>),
+    Vail(vail::Vail),
+}
+
+impl CwReceiver {
+    pub(crate) fn new(anchor: OffsetDateTime, decoder: &str) -> Result<Self> {
+        match decoder {
+            "cw" => Ok(Self::Native(Box::new(CwDecoder::new(anchor)))),
+            "vail" => Ok(Self::Vail(vail::Vail::new(anchor)?)),
+            _ => Err("unknown CW decoder".into()),
+        }
+    }
+
+    pub(crate) fn push(&mut self, audio: AudioBlock) -> Result<Vec<CwEvent>> {
+        match self {
+            Self::Native(rx) => rx.push(audio),
+            Self::Vail(rx) => rx.push(audio),
+        }
+    }
+
+    pub(crate) fn finish_replay(&mut self, events: &mut Vec<CwEvent>) {
+        match self {
+            Self::Native(rx) => rx.finish_replay(events),
+            Self::Vail(rx) => rx.finish_replay(events),
+        }
+    }
 }
 
 /// Decoder for contiguous 12 kHz USB audio. Recreate on capture discontinuity.

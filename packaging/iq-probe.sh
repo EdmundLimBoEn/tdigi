@@ -11,6 +11,7 @@ esac
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 cp "$binary" LICENSE docs/radios/IC-7760.md "$stage/"
+cp crates/tdigi-core/vendor/vail/NOTICE.txt "$stage/VAIL-NOTICE.txt"
 printf '<!doctype html><html><meta charset="utf-8"><title>TDIGI I/Q probe</title></html>\n' > "$stage/NOTICES.html"
 "$python" packaging/append-crate-notices.py crates/tdigi-ic7760-iq/Cargo.toml "$target" "" \
   "$stage/NOTICES.html" packaging/notice-exceptions.txt

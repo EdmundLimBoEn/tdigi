@@ -1,3 +1,5 @@
+import { cwChoices } from "./cw-choices.js";
+import { configuredSlices } from "./modes.js";
 import { desktopColors } from "./highlights.js";
 const el = id => document.getElementById(id);
 const value = id => el(id).value;
@@ -86,7 +88,8 @@ export function clockStatus(snapshot, now = Date.now()) {
 }
 
 export class StationPreferences {
-  constructor(invoke, operation, onSnapshot) {
+  constructor(invoke, operation, onSnapshot, getState) {
+    this.getState = getState;
     this.invoke = invoke;
     this.operation = operation;
     this.onSnapshot = onSnapshot;
@@ -191,6 +194,13 @@ export class StationPreferences {
     set("iaru-region", station.iaru_region);
     set("station-antenna", station.antenna);
     set("decode-depth", decode.depth);
+    const state = this.getState?.();
+    if (state) {
+      cwChoices(el("cw-settings"), configuredSlices(state).filter(s => s.key === "cw"), (name, engine) => {
+        decode.cw_decoders = {...decode.cw_decoders, [name]: engine};
+        return true;
+      });
+    }
     for (const [index, mode] of modeChoices.entries()) el("mode-visible-" + index).checked = !(decode.hidden_modes ?? []).includes(mode);
     for (const name of Object.keys(columnChoices)) el("column-" + name).checked = decode.columns?.[name] ?? defaultColumns[name];
     const devices = snapshot.audioDevices ?? [];

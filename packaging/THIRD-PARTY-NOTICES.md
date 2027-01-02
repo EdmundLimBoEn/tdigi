@@ -86,6 +86,14 @@ https://github.com/w1hkj/fldigi/tree/61b97f4133c488063f3de1795c894d22d5032e8a
 The exact table and TDIGI receiver implementation are included in the
 matching TDIGI source archive; the project LICENSE contains GPLv3.
 
+TDIGI statically links the Vail CW decoder core (GPL-3.0-or-later).
+Copyright (C) 2026 TheRealKamisama
+https://github.com/TheRealKamisama/vail-decoder/tree/25cadbae0fcfae5ecbde5172b5342c24a9fceaf2
+
+The matching TDIGI source archive contains the unmodified upstream src/
+and LICENSE plus TDIGI's receiver.c adapter in crates/tdigi-core/vendor/vail/.
+The TDIGI package LICENSE contains the GNU General Public License version 3.
+
 The Olivia receiver includes eight pinned fldigi Jalocha headers (copyright
 Pawel Jalocha 1999–2004 and David Freese W1HKJ 2019, GPL-3.0-or-later),
 their COPYING, one portability patch and TDIGI's RX-only adapter in

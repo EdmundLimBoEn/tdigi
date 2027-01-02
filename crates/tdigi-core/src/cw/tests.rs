@@ -175,6 +175,10 @@ fn decode_audio(samples: &[f32], decoder: &mut CwDecoder) -> Vec<CwEvent> {
 }
 
 fn decode_iq(samples: &[Complex32], offset: i64) -> Vec<CwEvent> {
+    decode_iq_with(samples, offset, "cw")
+}
+
+fn decode_iq_with(samples: &[Complex32], offset: i64, decoder: &str) -> Vec<CwEvent> {
     let mut file = tempfile::NamedTempFile::new().unwrap();
     {
         let mut writer = BufWriter::new(&mut file);
@@ -198,7 +202,7 @@ fn decode_iq(samples: &[Complex32], offset: i64) -> Vec<CwEvent> {
         Slice {
             name: "cw".into(),
             mode: Mode::Cw,
-            decoder: "cw".into(),
+            decoder: decoder.into(),
             offset_hz: offset,
         },
         Slice {
@@ -1470,4 +1474,146 @@ fn rejected_character_does_not_emit_pending_separator() {
     timing.silence(180.0, START, &mut events);
     assert_eq!(text(&events), "E E");
     assert_eq!(events[1].mark_start_utc, events[2].mark_start_utc);
+}
+
+#[test]
+fn vail_iq_file_session() {
+    let samples = iq("CQ TEST DE K1ABC", 20., OFFSET as f32 + 713., 35., 0.);
+    let events = decode_iq_with(&samples, OFFSET, "vail");
+    verify(&events, "CQ TEST DE K1ABC", 20., 713.);
+    // Vail timestamps follow the 85/8000 s frame grid even through the IQ slicer.
+    for event in events {
+        assert_eq!((event.utc - START).whole_nanoseconds() % 10_625_000, 0);
+    }
+}
+
+#[test]
+fn vail_streaming_audio() {
+    for wpm in [15., 30.] {
+        let mut samples = audio("CQ TEST DE K1ABC", wpm, 710., 35., 0.);
+        samples.truncate(samples.len() - 2 * AUDIO_RATE_HZ as usize + 120);
+        let run = |chunk: usize| {
+            let mut rx = vail::Vail::new(START).unwrap();
+            let mut events = vec![];
+            for (i, mono) in samples.chunks(chunk).enumerate() {
+                events.extend(
+                    rx.push(AudioBlock {
+                        first_index: (i * chunk) as u64,
+                        rate_hz: AUDIO_RATE_HZ,
+                        mono: mono.to_vec(),
+                    })
+                    .unwrap(),
+                );
+            }
+            assert!(text(&events).starts_with("CQ TEST"), "{events:?}");
+            let live = events.len();
+            rx.finish_replay(&mut events);
+            assert!(events.len() > live);
+            verify(&events, "CQ TEST DE K1ABC", wpm, 710.);
+            let first = &events[0];
+            assert!(
+                ((first.utc - START).as_seconds_f32() - (0.5 + 11. * 1.2 / wpm)).abs() < 0.06,
+                "{first:?}"
+            );
+            events
+        };
+        assert_eq!(run(73), run(4096));
+    }
+}
+
+#[test]
+fn vail_recovers_weak_cw_but_stays_quiet_on_noise() {
+    let weak = iq("CQ TEST DE K1ABC", 20., OFFSET as f32 + 710., -5., 0.);
+    assert!(decode_iq(&weak, OFFSET).is_empty());
+    assert_eq!(
+        text(&decode_iq_with(&weak, OFFSET, "vail")),
+        "CQ TEST DE K1ABC"
+    );
+    let mut rng = Rng(72);
+    let noise = (0..RATE * 12)
+        .map(|_| Complex32::new(rng.normal(), rng.normal()))
+        .collect::<Vec<_>>();
+    assert!(decode_iq_with(&noise, OFFSET, "vail").is_empty());
+}
+
+#[test]
+fn live_cw_switches_native_vail_native_without_restarting_capture() {
+    use crate::{session::CwControl, settings::CwDecoderChoice};
+    use std::sync::mpsc;
+    struct Live {
+        first_index: u64,
+        clips: std::vec::IntoIter<Vec<Complex32>>,
+        resume: mpsc::Receiver<()>,
+    }
+    impl IqSource for Live {
+        fn info(&self) -> SourceInfo {
+            SourceInfo {
+                rate_hz: RATE,
+                rf_center_hz: 14_000_000,
+                start_utc: START,
+            }
+        }
+        fn is_live(&self) -> bool {
+            true
+        }
+        fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+            if self.first_index > 0 {
+                self.resume
+                    .recv_timeout(std::time::Duration::from_secs(30))?;
+            }
+            Ok(self.clips.next().map(|samples| {
+                let first_index = self.first_index;
+                self.first_index += samples.len() as u64;
+                IqBlock {
+                    first_index,
+                    samples,
+                }
+            }))
+        }
+    }
+    let (resume, wait) = mpsc::channel();
+    let clips =
+        [35., -5., 35.].map(|snr| iq("CQ TEST DE K1ABC", 20., OFFSET as f32 + 710., snr, 0.));
+    let source = Live {
+        first_index: 0,
+        clips: Vec::from(clips).into_iter(),
+        resume: wait,
+    };
+    let control = CwControl::default();
+    let session = Session::new_multi(
+        Box::new(source),
+        &[Slice {
+            name: "morse".into(),
+            mode: Mode::Cw,
+            decoder: "cw".into(),
+            offset_hz: OFFSET,
+        }],
+        Path::new(""),
+    )
+    .unwrap()
+    .with_cw_control(control.clone());
+    let mut copy = [String::new(), String::new(), String::new()];
+    let error = session
+        .run_events(
+            &Cancel::new(),
+            |event| {
+                if let SessionEvent::Decode(ReceiveRecord::Cw(record)) = event {
+                    let line = &mut copy[record.segment as usize - 1];
+                    line.push_str(&record.event.text);
+                    if line.ends_with("ABC") {
+                        let choice = if record.segment == 1 {
+                            CwDecoderChoice::Vail
+                        } else {
+                            CwDecoderChoice::Native
+                        };
+                        control.replace(&[("morse".into(), choice)].into());
+                        resume.send(()).unwrap();
+                    }
+                }
+            },
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(error.to_string(), "live IQ source disconnected");
+    assert_eq!(copy, ["CQ TEST DE K1ABC"; 3]);
 }

@@ -4,7 +4,7 @@ mod monitor_tests;
 use crate::{
     Cancel, Decode, Result,
     config::{Slice, checked_slice_frequencies},
-    cw::{CwDecoder, CwEvent},
+    cw::{CwEvent, CwReceiver},
     decoder::{Depth, Jt9Backend, Mode, Provenance, probe_executable_cancellable},
     radio::RfFootprint,
     slice::{AudioBlock, UsbSlice},
@@ -618,15 +618,24 @@ struct AudioWork {
 
 const AUDIO_QUEUE_CAPACITY: usize = 8;
 
+#[derive(Clone, Default)]
+pub struct CwControl(Arc<Mutex<BTreeMap<String, crate::settings::CwDecoderChoice>>>);
+
+impl CwControl {
+    pub fn replace(&self, choices: &BTreeMap<String, crate::settings::CwDecoderChoice>) {
+        self.0.lock().unwrap().clone_from(choices);
+    }
+}
+
 enum ContinuousReceiver {
-    Cw(Box<CwDecoder>),
+    Cw(CwReceiver),
     Text(Box<TextDecoder>),
 }
 
 impl ContinuousReceiver {
-    fn new(mode: Mode, anchor: time::OffsetDateTime) -> Result<Self> {
+    fn new(mode: Mode, anchor: time::OffsetDateTime, decoder: &str) -> Result<Self> {
         if mode == Mode::Cw {
-            Ok(Self::Cw(Box::new(CwDecoder::new(anchor))))
+            Ok(Self::Cw(CwReceiver::new(anchor, decoder)?))
         } else {
             Ok(Self::Text(Box::new(TextDecoder::new(mode, anchor)?)))
         }
@@ -637,10 +646,14 @@ fn continuous_worker(
     queue: &Queue,
     cancel: &Cancel,
     tx: &EventSender<'_>,
-    identity: (String, Mode, i64),
+    identity: (&Slice, i64),
+    cw_control: &CwControl,
     live: bool,
 ) -> Result<()> {
-    let (slice, mode, dial_hz) = identity;
+    let (config, dial_hz) = identity;
+    let mut active = config.decoder.as_str();
+    let slice = &config.name;
+    let mode = config.mode;
     let provenance = if live {
         Provenance::Live
     } else {
@@ -677,6 +690,18 @@ fn continuous_worker(
             work
         };
         let result = (|| -> Result<()> {
+            if mode == Mode::Cw {
+                let selected = cw_control
+                    .0
+                    .lock()
+                    .unwrap()
+                    .get(slice)
+                    .map_or(config.decoder.as_str(), |choice| choice.name());
+                if selected != active {
+                    active = selected;
+                    receiver = None;
+                }
+            }
             if receiver.is_none() || previous != Some((source_segment, block.first_index)) {
                 origin = block.first_index;
                 segment += 1;
@@ -684,7 +709,7 @@ fn continuous_worker(
                     + time::Duration::nanoseconds(
                         (i128::from(origin) * 1_000_000_000 / i128::from(block.rate_hz)) as i64,
                     );
-                receiver = Some(ContinuousReceiver::new(mode, utc)?);
+                receiver = Some(ContinuousReceiver::new(mode, utc, active)?);
             }
             previous = Some((source_segment, block.first_index + block.mono.len() as u64));
             block.first_index -= origin;
@@ -1037,6 +1062,7 @@ impl Drop for CaptureSegment {
 
 /// A single-use decoding session. Running it consumes the source and DSP state.
 pub struct Session {
+    cw_control: crate::session::CwControl,
     callsigns: crate::callsigns::Callsigns,
     progress: Arc<SessionProgress>,
     pub(crate) capture: CaptureWatch,
@@ -1050,6 +1076,11 @@ pub struct Session {
 }
 
 impl Session {
+    pub fn with_cw_control(mut self, control: crate::session::CwControl) -> Self {
+        self.cw_control = control;
+        self
+    }
+
     pub fn with_callsigns(mut self, callsigns: crate::callsigns::Callsigns) -> Self {
         self.callsigns = callsigns;
         self
@@ -1115,6 +1146,7 @@ impl Session {
             }
         }
         Ok(Self {
+            cw_control: Default::default(),
             callsigns: Default::default(),
             progress,
             configs,
@@ -1341,6 +1373,7 @@ impl Session {
         });
         let Self {
             callsigns,
+            cw_control,
             progress,
             capture: capture_watch,
             mut source,
@@ -1386,6 +1419,7 @@ impl Session {
                         &mut *source,
                         slices,
                         (&jt9, depth, &configs),
+                        &cw_control,
                         cancel,
                         &capture_watch,
                         &capture_tx,
@@ -1472,6 +1506,7 @@ impl Session {
         source: &mut dyn IqSource,
         slices: Vec<(SliceCapture, Option<SlotBackend>)>,
         (jt9, depth, configs): (&Path, Depth, &[Slice]),
+        cw_control: &CwControl,
         cancel: &Cancel,
         capture: &CaptureWatch,
         capture_tx: &EventSender<'_>,
@@ -1512,9 +1547,9 @@ impl Session {
                 }
             }
         };
-        let identities: Vec<_> = slices
+        let identities: Vec<_> = configs
             .iter()
-            .map(|slice| (slice.name.clone(), slice.mode, slice.dial_hz))
+            .zip(slices.iter().map(|s| s.dial_hz))
             .collect();
         let footprints: Vec<_> = slices.iter().map(|slice| slice.footprint).collect();
         let queues: Vec<_> = (0..slices.len())
@@ -1526,7 +1561,7 @@ impl Session {
                 .into_iter()
                 .zip(&queues)
                 .zip(identities)
-                .map(|((decoder, queue), (slice, mode, dial_hz))| {
+                .map(|((decoder, queue), identity)| {
                     let tx = capture_tx.clone();
                     #[cfg(test)]
                     let gate = decoder.is_none().then(|| continuous_gate.take()).flatten();
@@ -1535,8 +1570,10 @@ impl Session {
                         let Some(mut decoder) = decoder else {
                             #[cfg(test)]
                             if let Some(gate) = gate { gate.wait()?; }
-                            return continuous_worker(queue, cancel, &tx, (slice, mode, dial_hz), live);
+                            return continuous_worker(queue, cancel, &tx, identity, cw_control, live);
                         };
+                        let slice = identity.0.name.clone();
+                        let mode = identity.0.mode;
                         let result = (|| {
                             let mut last_segment = None;
                             let mut context: Option<RfContext> = None;

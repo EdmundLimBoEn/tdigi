@@ -3152,3 +3152,40 @@ fn ic7760_iq_picker_selects_a_fixed_rate_without_opening_cat() {
     assert!(requested.gain.is_none());
     assert!(controller.select_band(state.config_revision, 40).is_err());
 }
+
+#[test]
+fn cw_choice_updates_the_running_plan_and_survives_restart() {
+    use tdigi_core::settings::CwDecoderChoice;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.yaml");
+    fs::write(&path, IC7760_MAIN).unwrap();
+    let controller = Controller::default().with_offline_reporter(true);
+    controller.configure_startup(path.clone());
+    controller.reload_settings().unwrap();
+    let (revision, mut settings) = {
+        let mut inner = controller.0.lock().unwrap();
+        let state = &mut inner.state;
+        state.phase = Phase::Running;
+        state.session_requested = state.requested.clone();
+        state.session_revision = Some(state.plan_revision);
+        assert_eq!(state.requested.as_ref().unwrap().slices[0].decoder, "cw");
+        (state.config_revision, inner.settings.clone())
+    };
+    settings
+        .decode
+        .cw_decoders
+        .insert("cw".into(), CwDecoderChoice::Vail);
+    controller.apply_settings(revision, settings).unwrap();
+    let state = controller.status();
+    assert_eq!(state.session_revision, Some(state.plan_revision));
+    assert_eq!(state.session_requested.unwrap().slices[0].decoder, "vail");
+    assert_eq!(
+        Applied::restore(&path, &Cancel::new())
+            .unwrap()
+            .unwrap()
+            .config
+            .slices[0]
+            .decoder,
+        "vail"
+    );
+}
