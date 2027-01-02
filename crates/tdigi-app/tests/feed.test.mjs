@@ -460,3 +460,17 @@ for (const [revision, hidden_modes] of [
   assert.equal(ft4.pane.hidden, hidden_modes.includes("FT4"));
   assert.equal(feed.panels.get("js8").pane.hidden, hidden_modes.includes("JS8Call"));
 }
+
+const selections = [];
+const cwFeed = new Feed(null, async (...args) => { selections.push(args); return true; });
+cwFeed.render([], { ...state, sessionRequested: { ...state.sessionRequested, slices: [
+  {name: "near", mode: "CW", offsetHz: 0, decoder: "cw"},
+  {name: "far", mode: "CW", offsetHz: 3000, decoder: "vail"}
+] } });
+const choices = cwFeed.panels.get("cw").choices;
+const [near, far] = choices.children.map(label => label.children[0]);
+assert.equal(near.value, "native");
+assert.equal(far.value, "vail");
+near.value = "vail";
+await near.onchange();
+assert.deepEqual(selections, [["near", "vail"]]);

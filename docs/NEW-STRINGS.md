@@ -1,5 +1,14 @@
 # New or changed user-facing strings
 
+## CW decoder
+
+| Context | English placeholder |
+| --- | --- |
+| CW pane and Decode panes settings | {slice} decoder · Native · Vail |
+| Decoder hint | Vail works better on weak or hand-sent CW and uses more CPU. |
+| CLI | Choose native or vail for CW. Repeat with SLICE=ENGINE for named slices |
+| CLI validation | --cw-decoder expects [SLICE=]native or [SLICE=]vail · Duplicate --cw-decoder for {slice} · --cw-decoder requires a matching enabled CW slice |
+
 ## IC-7760 radio scope
 
 | Context | English placeholder |

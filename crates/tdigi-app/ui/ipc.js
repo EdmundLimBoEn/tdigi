@@ -34,6 +34,18 @@ const feed = new Feed(mode => {
   if (!band || state.retuning || drawer.busy) return;
   const focus = mode === "JS8Call" ? mode : mode.toUpperCase();
   void runCommand("select_band", { meters: band.meters, focus, expectedRevision: state.configRevision });
+}, async (name, engine) => {
+  const revision = state.configRevision;
+  try {
+    const snapshot = await invoke("get_settings");
+    const settings = snapshot.settings;
+    settings.decode.cw_decoders = {...settings.decode.cw_decoders, [name]: engine};
+    drawer.preferences.accept(await invoke("apply_settings", {expectedRevision: revision, settings}), false);
+    return true;
+  } catch (error) {
+    showError(error);
+    return false;
+  }
 }), scope = new Scope();
 const history = new History(feed, scope, invoke);
 const kiwiSlices = new KiwiSlices(el("kiwi-slices"));

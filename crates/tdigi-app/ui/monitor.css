@@ -93,6 +93,9 @@ main { display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:
 #panels,.pane,.rows { min-height:0;min-width:0;height:100%; }
 .pane { display:flex;flex-direction:column; }
 .ph { padding:7px 14px;display:flex;align-items:center;gap:12px;color:var(--dim);border-bottom:1px solid var(--line); }
+.cw-choices { display:flex;align-items:center;gap:6px 14px;padding:5px 14px;flex-wrap:wrap;max-height:30%;overflow:auto;color:var(--dim);border-bottom:1px solid var(--line); }
+.cw-choices label { color:var(--text);white-space:nowrap; }
+.cw-choices[hidden] { display:none; }
 .ph .engine { margin-left:auto; }
 .ph .m { color:var(--text);font-weight:600; }
 .rows { overflow:auto; }

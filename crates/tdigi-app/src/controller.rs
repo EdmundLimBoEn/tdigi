@@ -595,6 +595,7 @@ fn discover_jt9(
 #[derive(Default)]
 struct Inner {
     cluster: crate::spots::Feed,
+    cw_control: tdigi_core::session::CwControl,
     callsigns: tdigi_core::callsigns::Callsigns,
     state: Snapshot,
     catalog: Catalog,
@@ -1413,6 +1414,10 @@ impl Controller {
         }
     }
 
+    fn cw_control(&self) -> tdigi_core::session::CwControl {
+        self.0.lock().unwrap().cw_control.clone()
+    }
+
     pub fn callsigns(&self) -> tdigi_core::callsigns::Callsigns {
         self.0.lock().unwrap().callsigns.clone()
     }
@@ -1665,10 +1670,26 @@ impl Controller {
         inner.writing_settings = false;
         self.1.notify_all();
         if committed {
+            let changed = inner.settings.decode.cw_decoders != candidate.decode.cw_decoders;
             inner.settings = candidate;
             let reporter_result = inner.configure_reporter();
             if let Some(plan) = applied {
+                let current = inner.state.session_revision == Some(inner.state.plan_revision);
                 inner.apply(plan);
+                if changed && current && inner.state.phase.active() {
+                    let choices = inner.settings.decode.cw_decoders.clone();
+                    inner.cw_control.replace(&choices);
+                    inner.state.session_revision = Some(inner.state.plan_revision);
+                    if let Some(session) = &mut inner.state.session_requested {
+                        for slice in &mut session.slices {
+                            if slice.mode == "CW"
+                                && let Some(choice) = choices.get(&slice.name)
+                            {
+                                slice.decoder = choice.name().into();
+                            }
+                        }
+                    }
+                }
             } else {
                 inner.state.config_revision += 1;
                 inner.state.sequence += 1;
@@ -2165,6 +2186,7 @@ impl Controller {
             };
             let cancel = Cancel::new();
             inner.cancel = Some(cancel.clone());
+            inner.cw_control = Default::default();
             inner.tci = None;
             inner.ptt_provider = None;
             inner.reporter.clear_session();
@@ -2399,6 +2421,7 @@ impl Controller {
             cancel,
         )
         .map_err(|e| CommandError::new("Decoder", e, None))?
+        .with_cw_control(self.cw_control())
         .with_callsigns(self.callsigns());
         {
             let mut inner = self.0.lock().unwrap();
@@ -2708,6 +2731,7 @@ impl Controller {
         plan.config.source = plan.connection_source();
         let source = MultiKiwiSource::from_runtime(&plan.config)
             .map_err(settings_error)?
+            .with_cw_control(self.cw_control())
             .with_callsigns(self.callsigns());
         let slices: Vec<_> = source
             .plans()
@@ -2742,7 +2766,18 @@ impl Controller {
                     return;
                 }
                 match event {
-                    MultiKiwiEvent::Status(status) => inner.state.update_kiwi_slice(status),
+                    MultiKiwiEvent::Status(mut status) => {
+                        // A reconnect can replan from the decoder choices at session startup.
+                        for slice in &mut status.negotiated_slices {
+                            if slice.mode == tdigi_core::decoder::Mode::Cw
+                                && let Some(choice) =
+                                    inner.settings.decode.cw_decoders.get(&slice.name)
+                            {
+                                slice.decoder = choice.name().into();
+                            }
+                        }
+                        inner.state.update_kiwi_slice(status);
+                    }
                     MultiKiwiEvent::ReceiverEnded { id } => {
                         let receiver = format!("kiwi{}", id + 1);
                         inner

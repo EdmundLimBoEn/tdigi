@@ -247,7 +247,7 @@ def stage_closure(exe, target, root, owners):
 
 
 def deliver_sources(source, root, cache, generated, graph):
-    from notices import PROFILES, WS_NAME, WS_VERSION, ws_copyright
+    from notices import PROFILES, VAIL_NOTICE, WS_NAME, WS_VERSION, ws_copyright
 
     sources = generated / "source"
     sources.mkdir()
@@ -381,6 +381,8 @@ digests were matched against each binary package's .BUILDINFO.
         for p in packages
     )
     notices = f"""# Windows TDIGI third-party notices
+
+{VAIL_NOTICE}
 
 TDIGI is GPL-3.0-or-later. See LICENSE and RUST-NOTICES.html for the
 application and selected Rust dependency terms. The corresponding sources

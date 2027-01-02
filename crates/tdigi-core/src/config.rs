@@ -494,6 +494,32 @@ impl Config {
         Ok(())
     }
 
+    pub fn select_cw_decoders(
+        &mut self,
+        choices: &std::collections::BTreeMap<String, crate::settings::CwDecoderChoice>,
+    ) -> usize {
+        let mut matched = 0;
+        let mut apply = |slices: &mut [Slice], prefix: &str| {
+            for slice in slices.iter_mut().filter(|s| s.mode == Mode::Cw) {
+                if let Some(choice) = choices.get(&format!("{prefix}{}", slice.name)) {
+                    slice.decoder = choice.name().into();
+                    matched += 1;
+                }
+            }
+        };
+        if let Source::WebSdr { extra_slices, .. } = &mut self.source
+            && !extra_slices.is_empty()
+        {
+            apply(&mut self.slices, "kiwi1-");
+            for (index, extra) in extra_slices.iter_mut().enumerate() {
+                apply(&mut extra.slices, &format!("kiwi{}-", index + 2));
+            }
+        } else {
+            apply(&mut self.slices, "");
+        }
+        matched
+    }
+
     /// Replan a single Kiwi preset at the connected rate before starting a session.
     pub fn apply_kiwi_rate(
         &mut self,
@@ -749,7 +775,11 @@ pub(crate) fn checked_slice_frequencies(
     let mut names = HashSet::new();
     for slice in slices {
         let expected = slice.mode.decoder_name();
-        if slice.decoder != expected || slice.name.trim().is_empty() || !names.insert(&slice.name) {
+        let vail = slice.mode == Mode::Cw && slice.decoder == "vail";
+        if (!vail && slice.decoder != expected)
+            || slice.name.trim().is_empty()
+            || !names.insert(&slice.name)
+        {
             return Err(
                 "receive slices require unique nonempty names and a matching decoder".into(),
             );
@@ -1165,12 +1195,21 @@ mod tests {
         }
     }
     #[test]
-    fn cw_configuration_requires_its_in_tree_decoder() {
+    fn cw_configuration_accepts_both_cw_decoders() {
         let yaml = include_str!("../../../examples/m1-file.yaml")
             .replace("mode: FT8", "mode: CW")
             .replace("decoder: jt9", "decoder: cw");
         let config = parse_config(&yaml).unwrap();
         assert_eq!(config.slices[0].mode, Mode::Cw);
+        let vail = yaml.replace("decoder: cw", "decoder: vail");
+        validate(&parse_config(&vail).unwrap(), false).unwrap();
+        assert!(
+            validate(
+                &parse_config(&vail.replace("mode: CW", "mode: FT8")).unwrap(),
+                false
+            )
+            .is_err()
+        );
         validate(&config, false).unwrap();
         assert!(
             validate(

@@ -270,6 +270,9 @@ struct Common {
         conflicts_with = "config"
     )]
     mode: Option<DirectMode>,
+    /// Choose native or vail for CW. Repeat with SLICE=ENGINE for named slices
+    #[arg(long, value_name = "[SLICE=]ENGINE")]
+    cw_decoder: Vec<String>,
 }
 
 #[derive(Args)]
@@ -881,11 +884,27 @@ impl Common {
         Ok(config)
     }
 
-    fn with_depth(&self, mut config: Config) -> Config {
+    fn with_decoder_options(&self, mut config: Config) -> Result<Config> {
+        use tdigi_core::settings::CwDecoderChoice;
+        let mut choices = std::collections::BTreeMap::new();
+        for arg in &self.cw_decoder {
+            let (slice, engine) = arg.rsplit_once('=').unwrap_or(("cw", arg));
+            let choice = match engine {
+                "native" => CwDecoderChoice::Native,
+                "vail" => CwDecoderChoice::Vail,
+                _ => return Err("--cw-decoder expects [SLICE=]native or [SLICE=]vail".into()),
+            };
+            if choices.insert(slice.to_owned(), choice).is_some() {
+                return Err(format!("Duplicate --cw-decoder for {slice}").into());
+            }
+        }
+        if config.select_cw_decoders(&choices) != choices.len() {
+            return Err("--cw-decoder requires a matching enabled CW slice".into());
+        }
         if let Some(depth) = self.decoder.depth {
             config.depth = depth;
         }
-        config
+        Ok(config)
     }
 }
 
@@ -1460,7 +1479,11 @@ fn receive_inner(
                 };
                 common.config(source)?
             };
-            (common.with_depth(config), false, common.show_plan)
+            (
+                common.with_decoder_options(config)?,
+                false,
+                common.show_plan,
+            )
         }
         M1::Live(args) if args.list_bands => return band::list(),
         M1::Live(args) if args.list_serial_ports => {
@@ -1697,7 +1720,7 @@ fn receive_inner(
                     common.config(source)?
                 }
             };
-            (common.with_depth(config), true, common.show_plan)
+            (common.with_decoder_options(config)?, true, common.show_plan)
         }
         M1::CheckJt9 { .. }
         | M1::CheckJs8

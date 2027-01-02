@@ -1,3 +1,4 @@
+import { cwChoices } from "./cw-choices.js";
 import { sharedColumns } from "./history.js";
 import { HighlightReducer, customColors } from "./highlights.js";
 import { modes, configuredSlices, plannedSlices, sessionPlan, modeKey, freq, groupedFreq } from "./modes.js";
@@ -71,7 +72,8 @@ function element(tag, className, content) {
 }
 
 export class Feed {
-  constructor(tuneMode) {
+  constructor(tuneMode, selectCw) {
+    this.selectCw = selectCw;
     this.grid = document.getElementById("panels");
     this.filter = document.getElementById("filter");
     this.filter.onchange = () => this.render(this.records ?? [], this.state, true);
@@ -108,9 +110,12 @@ export class Feed {
       const empty = element("p", "empty");
       rows.append(table, empty);
       pane.append(header);
+      const choices = element("div", "cw-choices");
+      choices.hidden = true;
+      if (mode.key === "cw") pane.append(choices);
       pane.append(rows);
       this.grid.append(pane);
-      this.panels.set(mode.key, { pane, meta, engine, tune, rows, body, empty, columns: mode.columns, head: cols });
+      this.panels.set(mode.key, { pane, meta, engine, tune, choices, rows, body, empty, columns: mode.columns, head: cols });
     }
   }
 
@@ -176,6 +181,14 @@ export class Feed {
       panel.tune.disabled = state.retuning || ["starting","stopping"].includes(state.phase) || (state.phase === "running" && Object.keys(state.kiwiSlices ?? {}).length > 0);
       panel.pane.dataset.active = String(available);
       panel.pane.classList.toggle("inactive", !available);
+      if (mode === "cw" && this.selectCw) {
+        const disabled = state.retuning || ["starting", "stopping"].includes(state.phase);
+        const signature = JSON.stringify([disabled, configured.map(s => [s.name, s.decoder])]);
+        if (signature !== panel.choiceKey) {
+          panel.choiceKey = signature;
+          cwChoices(panel.choices, configured, this.selectCw, disabled);
+        }
+      }
       const latestCw = mode === "cw" ? retained.at(-1) : null;
       const count = available ? (mode === "cw" && latestCw?.wpm != null ? "~" + Math.round(latestCw.wpm) + " WPM"
         : continuous(mode) ? lines.length + (lines.length === 1 ? " line" : " lines")

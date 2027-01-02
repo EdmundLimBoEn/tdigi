@@ -82,6 +82,9 @@ fn receiver(
         } else {
             write!(out, " dial={} Hz", center + slice.offset_hz)?;
         }
+        if slice.decoder == "vail" {
+            write!(out, " decoder=vail")?;
+        }
         if slice.mode.is_jt9() {
             let label = match config.depth {
                 Depth::Fast => "fast",

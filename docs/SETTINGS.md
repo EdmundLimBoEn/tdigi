@@ -19,6 +19,43 @@ enabled rows against the selected source's center/rate; explicit plans remain
 explicit. The runtime configuration does not persist derived offsets for a band
 plan. Default frequency tables are version-1 data, not mutable network data.
 
+## CW decoder
+
+Native (`cw`) is the default. In the CW pane, choose **Native** or **Vail**
+beside the slice name. The same controls appear in Settings → Decode panes.
+Switching starts a fresh decoder on the next audio block for that slice.
+The receiver stays tuned and other slices keep decoding. A partially received
+character may be lost.
+
+Vail works better on weak or hand-sent CW and uses more CPU. See the
+[CW shootout](cw-bench/README.md) for measurements and limitations.
+
+Desktop choices are saved by slice name in version-1 settings, for example
+`decode: {cw_decoders: {morse: vail, other: native}}`. This overrides the
+slice's configured decoder and also works for generated plans. Multi-Kiwi
+names include the receiver prefix, for example `kiwi2-cw`.
+
+For a session-only CLI override on `m1 live` or `m1 replay`, use
+`--mode cw --offset 0 --cw-decoder vail` with direct source options.
+The short form targets the slice named `cw`. With a profile, use
+`--cw-decoder morse=vail --cw-decoder other=native`. Use `--show-plan`
+to check slice names and see which use Vail.
+
+Both interfaces also accept Vail directly in an explicit slice list.
+
+```yaml
+slices:
+  - {name: morse, mode: CW, decoder: vail, offset_hz: 0}
+```
+
+Tune for a tone near 700 Hz. Vail follows one selected signal per slice
+(roughly 280–1120 Hz). TDIGI feeds 12 kHz real audio into Vail's complex
+front end with zero quadrature, alternating 127 and 128 samples per frame.
+Character end times come from Vail's frame positions. First-mark times are
+estimated from the decoded symbol and speed. Published text is append-only,
+so late corrections cannot replace earlier characters. The native `cw`
+decoder remains the default for automatic band plans and CLI `--mode cw`.
+
 The IC-7760 supplies audio at the dial reported by the selected receiver.
 Its band plan uses only enabled working frequencies on that exact dial.
 For example, selecting the radio at 14.074 MHz on the default 20 m plan
@@ -30,6 +67,8 @@ requested band. Saving station preferences or turning off PSK Reporter
 keeps the previous receiver and receive plan in `config.yaml`. Reload Settings
 restores that saved receiver. To remember the new band, explicitly apply
 the receiver settings or make a successful band change.
+
+## Profile switches
 
 Write switches as YAML booleans, for example `enabled: false`. Older
 versions also accepted quoted text for some switches. If a hand-edited

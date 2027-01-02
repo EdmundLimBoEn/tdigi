@@ -82,7 +82,7 @@ export class ReceiverSettings {
       const audio = audioInput(this.getState()?.requested?.source) || audioInput(source?.type === "driver" ? source.driver : source?.type);
       onPreferences?.(snapshot, rebuild && (!audio || snapshot.revision >= this.revision));
       if (!this.busy && el("drawer").open && audioInput(el("kind").value)) this.refresh();
-    });
+    }, getState);
     this.qrz = new QrzSettings(invoke);
     this.pollTimer = null;
 

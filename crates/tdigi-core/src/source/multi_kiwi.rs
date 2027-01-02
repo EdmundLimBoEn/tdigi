@@ -40,6 +40,7 @@ pub struct SlicePlan {
 
 /// Validated, normalized plan; use distinct public receivers by default.
 pub struct MultiKiwiSource {
+    cw_control: crate::session::CwControl,
     callsigns: crate::callsigns::Callsigns,
     plans: Vec<SlicePlan>,
     primary_capture: CaptureWatch,
@@ -172,6 +173,11 @@ fn prefix_slices(id: usize, slices: &mut [Slice]) {
 }
 
 impl MultiKiwiSource {
+    pub fn with_cw_control(mut self, control: crate::session::CwControl) -> Self {
+        self.cw_control = control;
+        self
+    }
+
     pub fn with_callsigns(mut self, callsigns: crate::callsigns::Callsigns) -> Self {
         self.callsigns = callsigns;
         self
@@ -215,6 +221,7 @@ impl MultiKiwiSource {
             prefix_slices(id, &mut plan.slices);
         }
         Ok(Self {
+            cw_control: Default::default(),
             callsigns: Default::default(),
             plans,
             primary_capture: CaptureWatch::default(),
@@ -316,6 +323,7 @@ impl MultiKiwiSource {
             for (id, plan) in self.plans.into_iter().enumerate() {
                 let tx = tx.clone();
                 let latest = latest.clone();
+                let cw_control = self.cw_control.clone();
                 let callsigns = self.callsigns.clone();
                 let retry = self.retry;
                 let capture = (id == 0).then(|| self.primary_capture.clone());
@@ -387,6 +395,7 @@ impl MultiKiwiSource {
                                 depth,
                                 &attempt,
                             )?
+                            .with_cw_control(cw_control.clone())
                             .with_callsigns(callsigns.clone());
                             session.set_slot_origin(&receiver_id, session_id, epoch);
                             let connected_at = now();
